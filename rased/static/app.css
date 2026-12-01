@@ -98,6 +98,8 @@ main[data-screen="t"] { max-width: 820px; }
 .nav-icon { display: inline-grid; place-items: center; position: relative; flex: none; width: 18px; height: 18px; font-size: 18px; line-height: 1; }
 .list-icon::before { content: ""; width: 14px; height: 2px; background: currentColor;
   box-shadow: 0 -5px currentColor, 0 5px currentColor; }
+/* الوضع الثابت (GitHub Pages): لا تقييم ولا إشعارات Web Push من الصفحة */
+.static-mode #rate { display: none; }
 .scan-result { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .new-tag { background: var(--info-bg); color: var(--info); font-weight: 700; }
 .report-icon::before { content: ""; width: 12px; height: 14px; border: 2px solid currentColor; border-radius: 3px; }

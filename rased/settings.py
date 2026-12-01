@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import sqlite3
 
@@ -89,11 +90,24 @@ class SettingsError(ValueError):
     pass
 
 
+def env_overrides() -> dict:
+    """RASED_SETTINGS_JSON: إعدادات من البيئة (أسرار GitHub) تُطبَّق فوق المحفوظ ولا تُكتب في قاعدة البيانات.
+    على GitHub تكون القاعدة في مستودع عام، فموضوع ntfy والبريد لا يُحفظان فيها أبدًا."""
+    raw = os.environ.get("RASED_SETTINGS_JSON", "").strip()
+    if not raw:
+        return {}
+    try:
+        return validate({k: v for k, v in json.loads(raw).items() if k in DEFAULTS})
+    except (ValueError, SettingsError) as e:
+        raise SettingsError(f"RASED_SETTINGS_JSON غير صالح: {e}") from e
+
+
 def get_all(con: sqlite3.Connection) -> dict:
     out = copy.deepcopy(DEFAULTS)
     for r in con.execute("SELECT key, value FROM settings"):
         if r["key"] in DEFAULTS:
             out[r["key"]] = json.loads(r["value"])
+    out.update(env_overrides())
     return out
 
 

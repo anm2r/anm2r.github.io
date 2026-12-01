@@ -161,6 +161,26 @@ def cmd_settings(args):
     print(json.dumps(settings_mod.get_all(con), ensure_ascii=False, indent=1))
 
 
+def cmd_ci(args):
+    """تشغيل واحد على GitHub Actions: جولة مستحقة أو فورية، ثم الاستكمال، ثم تصدير الصفحة."""
+    from pathlib import Path
+    from .ci import export_site, run_ci
+    infra = load_infra()
+    did = asyncio.run(run_ci(infra, manual=args.manual, backlog_minutes=args.backlog_minutes))
+    n = export_site(infra, Path(args.site), repo=os.environ.get("GITHUB_REPOSITORY"))
+    print(json.dumps({"rounds": did["rounds"], "report": did["report"], "backlog": did.get("backlog"),
+                      "cards": n}, ensure_ascii=False))
+    # فشل الجولة لا يُفشل التشغيل: الصفحة والقاعدة تُحفظان، والسبب يظهر في «حالة الرصد»
+    return 0
+
+
+def cmd_export_site(args):
+    from pathlib import Path
+    from .ci import export_site
+    n = export_site(load_infra(), Path(args.site), repo=args.repo)
+    print(f"صُدّرت الصفحة إلى {args.site} ({n} بطاقة)")
+
+
 def cmd_doctor(args):
     from .doctor import run_doctor
     return run_doctor(load_infra(), rounds_per_day=args.rounds)
@@ -180,6 +200,10 @@ def main(argv=None):
     a.set_defaults(f=cmd_report)
     a = sub.add_parser("fetch-one"); a.add_argument("ref", nargs="?"); a.add_argument("--browser", action="store_true")
     a.set_defaults(f=cmd_fetch_one)
+    a = sub.add_parser("ci"); a.add_argument("--site", default="site"); a.add_argument("--manual", action="store_true")
+    a.add_argument("--backlog-minutes", type=float, default=10); a.set_defaults(f=cmd_ci)
+    a = sub.add_parser("export-site"); a.add_argument("--site", default="site"); a.add_argument("--repo")
+    a.set_defaults(f=cmd_export_site)
     a = sub.add_parser("doctor"); a.add_argument("--rounds", type=int, default=5); a.set_defaults(f=cmd_doctor)
     sub.add_parser("status").set_defaults(f=cmd_status)
     sub.add_parser("set-password").set_defaults(f=cmd_set_password)

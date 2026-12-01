@@ -14,7 +14,29 @@ function toast(msg, ms = 3200) {
 
 class AuthError extends Error {}
 
+// الوضع الثابت (GitHub Pages): لا خادم؛ ردود الـAPI ملفات JSON يولّدها كل تشغيل على GitHub Actions
+const STATIC_MODE = window.RASED_STATIC || null;
+if (STATIC_MODE) document.body.classList.add("static-mode");
+
+function staticPath(path) {
+  const u = new URL(path, location.origin);
+  const p = u.pathname;
+  if (p === "/api/tenders") return `/api/tenders-${u.searchParams.get("view") || "all"}.json`;
+  const m = p.match(/^\/api\/tenders\/(.+)$/);
+  if (m) return `/api/t/${m[1]}.json`;
+  if (p === "/api/report" && u.searchParams.get("d")) return null;   // الأيام السابقة غير مصدّرة
+  return p + ".json";
+}
+
 async function api(method, path, body) {
+  if (STATIC_MODE) {
+    if (method !== "GET") throw new Error("هذه الصفحة للعرض فقط؛ الرصد يعمل تلقائيًا على GitHub");
+    const sp = staticPath(path);
+    if (!sp) throw new Error("التقارير السابقة غير متاحة في هذه الصفحة");
+    const r = await fetch(sp + "?t=" + Date.now(), { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status === 404 ? "غير موجودة في آخر تحديث" : "HTTP " + r.status);
+    return r.json();
+  }
   const opt = { method, headers: { "Accept": "application/json" }, credentials: "same-origin" };
   if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
   if (method !== "GET" && state.me) opt.headers["X-CSRF"] = state.me.csrf;
@@ -157,6 +179,12 @@ document.addEventListener("click", (e) => {
 });
 
 async function startScan() {
+  if (STATIC_MODE) {
+    // لا خادم هنا: الجولة الفورية تُطلق من GitHub (زر Run workflow)، وتُحدَّث الصفحة بعد دقائق
+    if (STATIC_MODE.actions_url) window.open(STATIC_MODE.actions_url, "_blank", "noopener");
+    toast("في صفحة GitHub اضغط «Run workflow» ثم «Run workflow». تتحدث هذه الصفحة بعد انتهاء الجولة (دقائق).", 9000);
+    return;
+  }
   scanSet("يبدأ الرصد…", true);
   try {
     const st = await api("POST", "/api/run-now");
@@ -619,6 +647,20 @@ async function enablePush() {
 
 const DAYS = ["الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"];
 
+// الإعدادات في الوضع الثابت: لا تُعدَّل من الصفحة (المستودع عام)، بل من أسرار GitHub
+async function viewStaticInfo() {
+  setTab("settings");
+  const gen = STATIC_MODE.generated_at;
+  $view.innerHTML = `<header class="page-heading"><h1>عن هذه الصفحة</h1></header>
+    <div class="card"><p>يعمل الراصد تلقائيًا على خوادم GitHub في 10:00 و12:00 و14:00 و16:00 و18:00 بتوقيت مكة،
+      وتُحدَّث هذه الصفحة بعد كل جولة. لا يلزم أن يكون جهازك مفتوحًا.</p>
+      <p>آخر تحديث للصفحة: <b>${esc(gen ? new Date(gen).toLocaleString("ar-SA-u-nu-latn", { timeZone: "Asia/Riyadh" }) : "—")}</b></p>
+      <p>التنبيهات تصل إلى تطبيق <b>ntfy</b> على جوالك.</p>
+      <p class="muted">الصفحة للعرض فقط: لا تقييم للفرص ولا تعديل للإعدادات منها. تُغيَّر الإعدادات من أسرار المستودع في GitHub.</p>
+      ${STATIC_MODE.actions_url ? `<a class="btn" href="${esc(STATIC_MODE.actions_url)}" target="_blank" rel="noopener">سجل التشغيل وتشغيل جولة الآن على GitHub</a>` : ""}
+    </div>`;
+}
+
 async function viewSettings() {
   setTab("settings");
   const r = await api("GET", "/api/settings");
@@ -825,7 +867,8 @@ function setTab(name) {
 }
 
 async function route(keepScroll) {
-  const p = decodeURIComponent(location.pathname);
+  // GitHub Pages يضيف «/» في آخر المسارات (مجلدات): ‎/t/123/‎ = ‎/t/123‎
+  const p = decodeURIComponent(location.pathname).replace(/\/+$/, "") || "/";
   const y = window.scrollY;
   try {
     if (!state.me) await loadMe();
@@ -838,7 +881,7 @@ async function route(keepScroll) {
     else if (p === "/makkah") await viewList("makkah", "فرص منطقة مكة المكرمة", "لا توجد فرص مفتوحة في منطقة مكة حاليًا.");
     else if (p === "/candidates") await viewList("candidates", "الفرص المرشحة", "لا توجد فرص مرشحة مفتوحة.");
     else if (p === "/applying") await viewList("applying", "سأتقدم لها", "لم تحدد بعد منافسات تنوي التقدم لها.");
-    else if (p === "/settings") await viewSettings();
+    else if (p === "/settings") await (STATIC_MODE ? viewStaticInfo() : viewSettings());
     else if (p === "/status") await viewStatus();
     else if ((m = p.match(/^\/t\/(.+)$/))) await viewTender(m[1]);
     else if ((m = p.match(/^\/day\/(\d{4}-\d{2}-\d{2})$/))) await viewToday(m[1]);

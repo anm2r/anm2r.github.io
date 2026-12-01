@@ -1,0 +1,80 @@
+# راصد اعتماد على GitHub: جولات مجدولة بتوقيت مكة + صفحة GitHub Pages + تنبيهات ntfy.
+# لا خادم ولا جهاز مفتوح. قاعدة البيانات تُحفظ في فرع state (ملف واحد يُستبدل كل مرة، فلا يكبر السجل).
+# الأسرار: RASED_SETTINGS_JSON (موضوع ntfy والتصنيفات…) — لا تُكتب في القاعدة لأن المستودع عام.
+name: rased
+
+on:
+  schedule:
+    # 10:00، 12:00، 14:00، 16:00، 18:00 بتوقيت مكة (UTC+3). قد يتأخر GitHub دقائق؛ مهلة الموعد 110 دقائق.
+    - cron: "3 7,9,11,13,15 * * *"
+  workflow_dispatch:          # «رصد الآن»: زر Run workflow
+
+permissions:
+  contents: write             # حفظ القاعدة في فرع state
+  pages: write
+  id-token: write
+
+concurrency:
+  group: rased                # جولة واحدة في كل مرة
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-24.04     # Playwright 1.54 لا يدعم ubuntu-latest (26.04)
+    timeout-minutes: 45
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: استعادة قاعدة البيانات من فرع state
+        run: |
+          mkdir -p state
+          if git ls-remote --exit-code origin refs/heads/state >/dev/null; then
+            git fetch --depth 1 origin state
+            git show FETCH_HEAD:rased.db > state/rased.db
+            ls -la state
+          else
+            echo "لا قاعدة سابقة — أول تشغيل"
+          fi
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-1.54.0-ubuntu24-chromium
+      - run: python -m playwright install --with-deps chromium
+
+      - name: الجولة والاستكمال وتصدير الصفحة
+        env:
+          RASED_DATA_DIR: state
+          RASED_SECRETS_DIR: ${{ runner.temp }}/secrets
+          RASED_PUBLIC_URL: https://${{ github.repository_owner }}.github.io
+          RASED_SETTINGS_JSON: ${{ secrets.RASED_SETTINGS_JSON }}
+          RASED_LOG: INFO
+        run: |
+          python -m rased ci --site site --backlog-minutes 12 ${{ github.event_name == 'workflow_dispatch' && '--manual' || '' }}
+
+      - name: حفظ قاعدة البيانات في فرع state
+        if: always()
+        run: |
+          [ -f state/rased.db ] || { echo "لا قاعدة لحفظها"; exit 0; }
+          cd state
+          rm -f rased.db-wal rased.db-shm
+          git init -q -b state
+          git add rased.db
+          git -c user.name="rased-bot" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "state $(date -u +%FT%TZ)"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" state
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
