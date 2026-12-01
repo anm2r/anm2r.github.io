@@ -1,0 +1,72 @@
+name: etimad-test
+on:
+  workflow_dispatch:
+  push:
+    paths: ['.github/workflows/etimad-test.yml']
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Install browser
+        run: |
+          pip install playwright==1.48.0
+          python -m playwright install --with-deps chromium
+      - name: Run test
+        run: |
+          cat > t.py <<'PY'
+          import json, urllib.request
+          out = {}
+          try:
+              out['server'] = json.load(urllib.request.urlopen('https://ipinfo.io/json', timeout=20))
+          except Exception as e:
+              out['server'] = 'ERR ' + str(e)[:200]
+          U = 'https://tenders.etimad.sa/Tender/AllTendersForVisitor'
+          A = 'https://tenders.etimad.sa/Tender/AllSupplierTendersForVisitorAsync?PageSize=24&PageNumber={}'
+          H = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0 Safari/537.36', 'Accept': '*/*', 'Accept-Language': 'ar-SA,ar'}
+          for k, u in [('direct_page', U), ('direct_api', A.format(1))]:
+              try:
+                  r = urllib.request.urlopen(urllib.request.Request(u, headers=H), timeout=30)
+                  b = r.read().decode('utf8', 'ignore')
+                  out[k] = {'status': r.status, 'bytes': len(b), 'head': b[:200]}
+              except Exception as e:
+                  out[k] = 'ERR ' + str(e)[:300]
+          from playwright.sync_api import sync_playwright
+          with sync_playwright() as p:
+              br = p.chromium.launch()
+              pg = br.new_page(locale='ar-SA')
+              try:
+                  r = pg.goto(U, timeout=90000, wait_until='networkidle')
+                  out['browser_page'] = {'status': r.status, 'title': pg.title()}
+              except Exception as e:
+                  out['browser_page'] = 'ERR ' + str(e)[:300]
+              tot = mk = 0
+              for n in range(1, 81):
+                  try:
+                      j = pg.evaluate("async u => { const r = await fetch(u, {headers:{'X-Requested-With':'XMLHttpRequest'}}); const t = await r.text(); try { return JSON.parse(t) } catch(e) { return {err: r.status + ' ' + t.slice(0,200)} } }", A.format(n))
+                  except Exception as e:
+                      out['browser_api_err'] = str(e)[:300]; break
+                  if 'err' in j:
+                      out['browser_api_err'] = j['err']; break
+                  d = j.get('data') or []
+                  if n == 1:
+                      out['browser_api_keys'] = list(j.keys())
+                      out['total_active'] = j.get('totalCount')
+                      out['sample'] = d[:1]
+                  if not d:
+                      break
+                  for t in d:
+                      tot += 1
+                      if 'مكة' in json.dumps(t, ensure_ascii=False):
+                          mk += 1
+              out['scanned'] = tot
+              out['makkah_matches'] = mk
+              br.close()
+          print(json.dumps(out, ensure_ascii=False, indent=1, default=str))
+          PY
+          python t.py | tee result.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: result
+          path: result.json
