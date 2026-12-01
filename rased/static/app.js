@@ -28,6 +28,60 @@ function staticPath(path) {
   return p + ".json";
 }
 
+/* ------------------------------------------------------------ الجوال ↔ GitHub (الوضع الثابت)
+   مفتاح GitHub (Fine-grained token) يُحفظ على هذا الجهاز فقط، ومحصور بمستودع الراصد وبصلاحيتين:
+   Actions (تشغيل جولة ومتابعتها) وVariables (قائمة «سأتقدم لها» في متغير المستودع RASED_FOLLOWED،
+   وهو غير ظاهر للعامة). لا خادم وسيط: الطلبات من الجوال إلى api.github.com مباشرة. */
+const GH = {
+  key: "rased_gh_token",
+  token() { try { return localStorage.getItem(this.key) || ""; } catch (_) { return ""; } },
+  setToken(v) { try { v ? localStorage.setItem(this.key, v) : localStorage.removeItem(this.key); } catch (_) { /* لا شيء */ } },
+  linked() { return !!(STATIC_MODE && STATIC_MODE.repo && this.token()); },
+  async req(method, path, body, allow404 = false) {
+    const r = await fetch("https://api.github.com" + path, {
+      method, cache: "no-store",
+      headers: { "Authorization": "Bearer " + this.token(), "Accept": "application/vnd.github+json",
+                 "X-GitHub-Api-Version": "2022-11-28", ...(body ? { "Content-Type": "application/json" } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    if (allow404 && r.status === 404) return null;
+    if (r.status === 401) throw new Error("مفتاح GitHub غير صالح أو انتهت صلاحيته — حدّثه من «الإعدادات»");
+    if (r.status === 403 || r.status === 404) throw new Error("مفتاح GitHub لا يملك الصلاحية المطلوبة على مستودع الراصد");
+    if (!r.ok) throw new Error("GitHub HTTP " + r.status);
+    return r.status === 204 || r.status === 201 ? true : r.json();
+  },
+  async followed() {
+    const v = await this.req("GET", `/repos/${STATIC_MODE.repo}/actions/variables/RASED_FOLLOWED`, null, true);
+    try { return new Set(v ? JSON.parse(v.value || "[]").map(String) : []); } catch (_) { return new Set(); }
+  },
+  async saveFollowed(set) {
+    const value = JSON.stringify([...set].sort());
+    const path = `/repos/${STATIC_MODE.repo}/actions/variables`;
+    // PATCH يعيد 204 عند النجاح، و404 إن لم يُنشأ المتغير بعد فننشئه
+    const done = await this.req("PATCH", `${path}/RASED_FOLLOWED`, { name: "RASED_FOLLOWED", value }, true);
+    if (done === null) await this.req("POST", path, { name: "RASED_FOLLOWED", value });
+  },
+  async setFollow(ref, on) {
+    const set = await this.followed();          // اقرأ آخر نسخة (قد يكون الجهاز غيّرها)
+    on ? set.add(String(ref)) : set.delete(String(ref));
+    await this.saveFollowed(set);
+    state.followed = set;
+    return set;
+  },
+  async dispatch() {
+    await this.req("POST", `/repos/${STATIC_MODE.repo}/actions/workflows/rased.yml/dispatches`, { ref: "main" });
+  },
+  async latestRun() {
+    const r = await this.req("GET", `/repos/${STATIC_MODE.repo}/actions/workflows/rased.yml/runs?per_page=1`);
+    return r.workflow_runs?.[0] || null;
+  },
+  async runStep(runId) {
+    const r = await this.req("GET", `/repos/${STATIC_MODE.repo}/actions/runs/${runId}/jobs`);
+    const steps = r.jobs?.[0]?.steps || [];
+    return (steps.find(s => s.status === "in_progress") || {}).name || "";
+  },
+};
+
 async function api(method, path, body) {
   if (STATIC_MODE) {
     if (method !== "GET") throw new Error("هذه الصفحة للعرض فقط؛ الرصد يعمل تلقائيًا على GitHub");
@@ -84,6 +138,10 @@ async function loadMe() {
   document.getElementById("tabs").hidden = false;
   document.getElementById("scanBtn").hidden = false;
   scanPoll();
+  if (STATIC_MODE) {
+    document.body.classList.toggle("gh-linked", GH.linked());
+    if (!loadMe._resumed) { loadMe._resumed = true; ghResume(); }
+  }
 }
 
 /* ------------------------------------------------------------ زر «رصد الآن» */
@@ -178,11 +236,75 @@ document.addEventListener("click", (e) => {
   e.target.closest(".scan-result")?.remove();
 });
 
+// متابعة جولة GitHub حتى تنتهي، ثم تحديث الصفحة ونتيجة الرصد
+const RUN_KEY = "rased_gh_run";
+async function ghWatch(runId) {
+  clearTimeout(ghWatch._t);
+  try { localStorage.setItem(RUN_KEY, String(runId)); } catch (_) { /* لا شيء */ }
+  let run;
+  try { run = await GH.req("GET", `/repos/${STATIC_MODE.repo}/actions/runs/${runId}`); }
+  catch (e) { ghWatch._t = setTimeout(() => ghWatch(runId), 10000); return; }
+  if (run.status !== "completed") {
+    const step = await GH.runStep(runId).catch(() => "");
+    const mins = minutesSince(run.run_started_at || run.created_at) ?? 0;
+    scanSet(`جارٍ الرصد على GitHub${step ? ": " + step : "…"}`, true, `بدأ منذ ${mins} دقيقة — يستغرق عادة 3 إلى 7 دقائق`);
+    ghWatch._t = setTimeout(() => ghWatch(runId), 6000);
+    return;
+  }
+  try { localStorage.removeItem(RUN_KEY); } catch (_) { /* لا شيء */ }
+  scanSet("رصد الآن", false);
+  if (run.conclusion !== "success") {
+    toast("تعذر الرصد على GitHub — راجع «سجل التشغيل» في الإعدادات", 9000);
+    return;
+  }
+  const st = await api("GET", "/api/scan").catch(() => null);
+  if (st?.last) {
+    state.scanResult = st.last;
+    if (st.last.new_count) ["all", "makkah", "candidates"].forEach(v => {
+      const p = listPreferences.get(v) || { query: "" }; p.sort = "found"; listPreferences.set(v, p);
+    });
+    showLastScan(st.last);
+  }
+  if (REFRESH_VIEWS.includes(location.pathname.replace(/\/+$/, "") || "/")) route(true);
+}
+
+// عند فتح التطبيق: استئناف متابعة جولة جارية (يدوية أو مجدولة)
+async function ghResume() {
+  if (!GH.linked()) return;
+  try { state.followed = await GH.followed(); } catch (_) { /* لا شيء */ }
+  let id = null;
+  try { id = localStorage.getItem(RUN_KEY); } catch (_) { /* لا شيء */ }
+  if (!id) {
+    const r = await GH.latestRun().catch(() => null);
+    if (r && r.status !== "completed") id = r.id;
+  }
+  if (id) ghWatch(id);
+}
+
 async function startScan() {
   if (STATIC_MODE) {
-    // لا خادم هنا: الجولة الفورية تُطلق من GitHub (زر Run workflow)، وتُحدَّث الصفحة بعد دقائق
-    if (STATIC_MODE.actions_url) window.open(STATIC_MODE.actions_url, "_blank", "noopener");
-    toast("في صفحة GitHub اضغط «Run workflow» ثم «Run workflow». تتحدث هذه الصفحة بعد انتهاء الجولة (دقائق).", 9000);
+    // لا خادم هنا: الجولة تُطلق على GitHub مباشرة من الجوال بمفتاحك، وتُتابَع حتى تنتهي
+    if (!GH.linked()) {
+      toast("لتشغيل الرصد من الجوال اربطه بـ GitHub مرة واحدة من «الإعدادات».", 7000);
+      history.pushState(null, "", "/settings"); route();
+      return;
+    }
+    scanSet("يبدأ الرصد على GitHub…", true);
+    try {
+      const before = await GH.latestRun();
+      await GH.dispatch();
+      let run = null;
+      for (let i = 0; i < 20 && !run; i++) {       // ظهور التشغيل الجديد يستغرق ثوانٍ
+        await new Promise(r => setTimeout(r, 3000));
+        const r = await GH.latestRun();
+        if (r && (!before || r.id !== before.id)) run = r;
+      }
+      if (!run) throw new Error("لم يبدأ التشغيل على GitHub بعد — حاول بعد دقيقة");
+      ghWatch(run.id);
+    } catch (e) {
+      scanSet("رصد الآن", false);
+      toast("تعذر بدء الرصد: " + e.message, 8000);
+    }
     return;
   }
   scanSet("يبدأ الرصد…", true);
@@ -228,6 +350,7 @@ function summaryCard(t) {
     <p class="summary-place"><span class="nav-icon place-icon" aria-hidden="true"></span>${esc(t.place || "الموقع غير محدد")}</p>
     <div class="summary-labels">
       ${isNewToday(t) ? `<span class="tag new-tag">جديدة اليوم</span>` : ""}
+      ${STATIC_MODE && state.followed?.has(String(t.ref)) ? `<span class="tag">سأتقدم لها</span>` : ""}
       <span class="pill ${esc(t.class_status)}">${esc(t.class_label)}</span>
       ${t.decision_label ? `<span class="tag">${esc(t.decision_label)}</span>` : ""}
     </div>
@@ -439,7 +562,17 @@ const sortTenders = {
 
 async function viewList(view, title, empty) {
   setTab(view);
-  const r = await api("GET", "/api/tenders?view=" + view);
+  let r;
+  if (STATIC_MODE && view === "applying") {
+    // في الجوال: القائمة من متغير المستودع، والبطاقات من «كل المنافسات»
+    if (!GH.linked()) { $view.innerHTML = linkPrompt("لعرض قائمة «سأتقدم لها» وتعديلها من الجوال"); return; }
+    const [set, all] = await Promise.all([GH.followed(), api("GET", "/api/tenders?view=all")]);
+    state.followed = set;
+    const items = all.items.filter(t => set.has(String(t.ref)));
+    r = { view, count: items.length, items };
+  } else {
+    r = await api("GET", "/api/tenders?view=" + view);
+  }
   const prefs = listPreferences.get(view) || { query: "", sort: view === "candidates" ? "score" : view === "applying" ? "deadline" : "recent" };
   listPreferences.set(view, prefs);
   $view.innerHTML = `<header class="page-heading"><h1>${esc(title)}</h1></header>${scanBanner()}
@@ -513,9 +646,58 @@ async function viewList(view, title, empty) {
   renderResults();
 }
 
+// دعوة لربط الجوال بـ GitHub
+function linkPrompt(why) {
+  return `<div class="card link-prompt"><h2>ربط الجوال بـ GitHub</h2>
+    <p>${esc(why)} يلزم ربط هذا الجوال مرة واحدة بمفتاح GitHub.</p>
+    <a class="btn" href="/settings" data-link>الربط من «الإعدادات»</a></div>`;
+}
+
+// بطاقة «سأتقدم لها» في الجوال (بدل نموذج التقييم الذي يتطلب الخادم)
+function followBox(ref) {
+  if (!GH.linked()) return linkPrompt("لتحديد «سأتقدم لها» من الجوال وتلقي التذكير قبل الإغلاق");
+  const on = state.followed?.has(String(ref));
+  return `<div class="card follow-box" id="followBox">
+    <h2>قرارك</h2>
+    <button type="button" class="btn ${on ? "danger" : ""}" id="followBtn" data-on="${on ? 1 : 0}">
+      ${on ? "إلغاء «سأتقدم لها»" : "سأتقدم لها"}</button>
+    <p class="muted" id="followState">${on ? "تصلك تنبيهات التغيير والتذكير قبل الإغلاق على ntfy." : "حدّدها لتصلك تنبيهات تغيير الموعد أو التصنيف، وتذكير قبل الإغلاق بثلاثة أيام ثم يوم ثم يوم الإغلاق."}</p>
+  </div>`;
+}
+
+async function wireFollow(ref) {
+  const btn = document.getElementById("followBtn");
+  if (!btn) return;
+  if (!state.followed) {                                  // قراءة القائمة إن لم تُقرأ بعد
+    try { state.followed = await GH.followed(); } catch (_) { /* لا شيء */ }
+    document.getElementById("followBox").outerHTML = followBox(ref);
+    return wireFollow(ref);
+  }
+  btn.addEventListener("click", async () => {
+    const on = btn.dataset.on !== "1";
+    btn.disabled = true;
+    try {
+      await GH.setFollow(ref, on);
+      document.getElementById("followBox").outerHTML = followBox(ref);
+      wireFollow(ref);
+      toast(on ? "حُفظت: «سأتقدم لها» — تصلك التنبيهات من الجولة القادمة" : "أُلغيت من «سأتقدم لها»", 6000);
+    } catch (e) {
+      btn.disabled = false;
+      toast("تعذر الحفظ: " + e.message, 8000);
+    }
+  });
+}
+
 async function viewTender(ref) {
   setTab(null);
   const t = await api("GET", "/api/tenders/" + encodeURIComponent(ref));
+  if (STATIC_MODE) {
+    $view.innerHTML = `${detailCard(t)}${followBox(ref)}
+      <div class="card tender-reasons"><h2>أسباب الملاءمة</h2><div class="kv">${(t.fit_reasons || []).map(esc).join("<br>") || "—"}</div></div>`;
+    document.getElementById("rateLink")?.closest("a, button")?.setAttribute("hidden", "");
+    wireFollow(ref);
+    return;
+  }
   let fb = t.feedback;
   const reasons = t.reasons_catalog;
   const pos = ["activity_fit", "location_fit", "agency_fit", "scope_fit", "experience", "other"];
@@ -656,9 +838,56 @@ async function viewStaticInfo() {
       وتُحدَّث هذه الصفحة بعد كل جولة. لا يلزم أن يكون جهازك مفتوحًا.</p>
       <p>آخر تحديث للصفحة: <b>${esc(gen ? new Date(gen).toLocaleString("ar-SA-u-nu-latn", { timeZone: "Asia/Riyadh" }) : "—")}</b></p>
       <p>التنبيهات تصل إلى تطبيق <b>ntfy</b> على جوالك.</p>
-      <p class="muted">الصفحة للعرض فقط: لا تقييم للفرص ولا تعديل للإعدادات منها. تُغيَّر الإعدادات من أسرار المستودع في GitHub.</p>
-      ${STATIC_MODE.actions_url ? `<a class="btn" href="${esc(STATIC_MODE.actions_url)}" target="_blank" rel="noopener">سجل التشغيل وتشغيل جولة الآن على GitHub</a>` : ""}
+      <p class="muted">بعد ربط الجوال أدناه: «رصد الآن» و«سأتقدم لها» من التطبيق مباشرة. التقييم التفصيلي وتعديل الإعدادات من الراصد على جهازك.</p>
+      ${STATIC_MODE.actions_url ? `<a class="btn ghost" href="${esc(STATIC_MODE.actions_url)}" target="_blank" rel="noopener">سجل التشغيل على GitHub</a>` : ""}
+    </div>
+    <div class="card gh-link">
+      <h2>ربط هذا الجوال بـ GitHub</h2>
+      <p class="banner ${GH.linked() ? "ok" : "info"}" id="ghState">${GH.linked()
+        ? "مرتبط: «رصد الآن» و«سأتقدم لها» يعملان من هذا الجوال."
+        : "غير مرتبط: اربطه ليعمل «رصد الآن» من التطبيق مباشرة، ولتحدد «سأتقدم لها» من الجوال."}</p>
+      <ol>
+        <li>افتح <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">صفحة إنشاء مفتاح في GitHub</a> (سجّل الدخول إن طُلب).</li>
+        <li><b>Token name:</b> rased-phone — <b>Expiration:</b> أطول مدة متاحة.</li>
+        <li><b>Repository access:</b> Only select repositories ← <b>${esc(STATIC_MODE.repo || "")}</b></li>
+        <li><b>Permissions ← Repository permissions:</b> ‏<b>Actions</b> = Read and write، و<b>Variables</b> = Read and write. لا شيء غيرهما.</li>
+        <li>اضغط <b>Generate token</b> وانسخ المفتاح (يبدأ بـ github_pat_) والصقه هنا.</li>
+      </ol>
+      <label for="ghToken">مفتاح GitHub</label>
+      <input id="ghToken" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…" value="">
+      <div class="row" style="margin-top:12px">
+        <button class="btn" type="button" id="ghSave">حفظ واختبار</button>
+        ${GH.token() ? `<button class="btn danger" type="button" id="ghRemove" style="flex:.6">إزالة الربط</button>` : ""}
+      </div>
+      <p class="muted">يُحفظ المفتاح على هذا الجوال فقط ولا يُرسل إلا إلى GitHub. صلاحيته محصورة بمستودع الراصد: تشغيل الجولات وقائمة «سأتقدم لها».</p>
     </div>`;
+  const status = document.getElementById("ghState");
+  document.getElementById("ghSave").addEventListener("click", async (e) => {
+    const v = document.getElementById("ghToken").value.trim();
+    if (!v) return toast("الصق المفتاح أولًا");
+    const old = GH.token();
+    GH.setToken(v);
+    e.target.disabled = true;
+    try {
+      state.followed = await GH.followed();          // يختبر صلاحية Variables
+      await GH.latestRun();                           // ويختبر صلاحية Actions
+      document.body.classList.add("gh-linked");
+      status.className = "banner ok";
+      status.textContent = `مرتبط ✔ — في قائمة «سأتقدم لها» ${state.followed.size} منافسة.`;
+      document.getElementById("ghToken").value = "";
+      toast("تم ربط الجوال بـ GitHub", 5000);
+    } catch (err) {
+      GH.setToken(old);
+      status.className = "banner bad";
+      status.textContent = "تعذر الربط: " + err.message;
+    } finally { e.target.disabled = false; }
+  });
+  document.getElementById("ghRemove")?.addEventListener("click", () => {
+    if (!confirm("إزالة ربط هذا الجوال بـ GitHub؟")) return;
+    GH.setToken(""); state.followed = null;
+    document.body.classList.remove("gh-linked");
+    route();
+  });
 }
 
 async function viewSettings() {

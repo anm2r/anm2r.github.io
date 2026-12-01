@@ -23,7 +23,7 @@ from .db import connect, kv_get, kv_set
 
 log = logging.getLogger("rased.ci")
 STATIC = Path(__file__).parent / "static"
-SPA_DIRS = ["all", "today", "makkah", "candidates", "status", "settings", "login"]
+SPA_DIRS = ["all", "today", "makkah", "candidates", "applying", "status", "settings", "login"]
 # لا تُصدَّر قوائم «سأتقدم لها»/«تناسبني» ولا القرارات: الصفحة عامة
 VIEWS = ["all", "makkah", "candidates"]
 PRIVATE_KEYS = {"decision", "decision_label", "feedback", "changes"}
@@ -107,7 +107,7 @@ def export_site(infra: Infra, out: Path, repo: str | None = None) -> int:
     shutil.copy(STATIC / "sw.js", out / "sw.js")
     shutil.copy(STATIC / "manifest.webmanifest", out / "manifest.webmanifest")
     actions = f"https://github.com/{repo}/actions/workflows/rased.yml" if repo else None
-    mode = {"generated_at": timeutil.iso(timeutil.now()), "actions_url": actions}
+    mode = {"generated_at": timeutil.iso(timeutil.now()), "actions_url": actions, "repo": repo}
     (out / "static" / "mode.js").write_text(
         "window.RASED_STATIC = " + json.dumps(mode, ensure_ascii=False) + ";\n", encoding="utf-8")
     html = (STATIC / "index.html").read_text(encoding="utf-8")

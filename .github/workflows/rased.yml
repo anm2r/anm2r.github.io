@@ -66,7 +66,7 @@ jobs:
           RASED_SECRETS_DIR: ${{ runner.temp }}/secrets
           RASED_PUBLIC_URL: https://${{ github.repository_owner }}.github.io
           RASED_SETTINGS_JSON: ${{ secrets.RASED_SETTINGS_JSON }}
-          RASED_FOLLOWED: ${{ secrets.RASED_FOLLOWED }}     # «سأتقدم لها» من جهازك
+          RASED_FOLLOWED: ${{ vars.RASED_FOLLOWED }}        # «سأتقدم لها» من الجوال وجهازك (متغير غير عام)
           RASED_LOG: INFO
         run: |
           python -m rased ci --site site --backlog-minutes 12 ${{ github.event_name == 'workflow_dispatch' && '--manual' || '' }}

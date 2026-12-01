@@ -99,8 +99,16 @@ main[data-screen="t"] { max-width: 820px; }
 .list-icon::before { content: ""; width: 14px; height: 2px; background: currentColor;
   box-shadow: 0 -5px currentColor, 0 5px currentColor; }
 /* الوضع الثابت (GitHub Pages): لا تقييم ولا إشعارات Web Push من الصفحة */
-.static-mode #rate, .static-mode #tabs a[data-tab="applying"] { display: none; }
-.static-mode .tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.static-mode #rate { display: none; }
+/* «سأتقدم لها» تظهر في الجوال بعد ربطه بـ GitHub */
+.static-mode:not(.gh-linked) #tabs a[data-tab="applying"] { display: none; }
+.static-mode:not(.gh-linked) .tabs { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.follow-box .btn { width: 100%; }
+.follow-box p, .link-prompt p { margin: 10px 0 0; }
+.gh-link label { display: block; margin-top: 10px; }
+.gh-link input { width: 100%; min-height: 44px; padding: 8px 12px; font: inherit; direction: ltr;
+  border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); }
+.gh-link ol { padding-inline-start: 20px; line-height: 1.9; }
 .scan-result { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .new-tag { background: var(--info-bg); color: var(--info); font-weight: 700; }
 .report-icon::before { content: ""; width: 12px; height: 14px; border: 2px solid currentColor; border-radius: 3px; }
