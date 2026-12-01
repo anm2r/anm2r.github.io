@@ -225,7 +225,7 @@ def create_app(infra: Infra | None = None, con=None, notifier=None) -> FastAPI:
             (ref, body.decision, body.reason, note, now, now))
         con.execute("INSERT INTO feedback_history(ref,decision,reason,note,at) VALUES(?,?,?,?,?)",
                     (ref, body.decision, body.reason, note, now))
-        sync_in_background(con, ref, body.decision == "applying")   # «سأتقدم لها» ↔ GitHub
+        sync_in_background(con, ref, body.decision, body.reason)   # تقييماتك ↔ GitHub (التعلم والتنبيهات)
         return {"ok": True, "saved_at": now, "saved_label": timeutil.ar_datetime(timeutil.from_iso(now)),
                 "decision": body.decision}
 
@@ -234,7 +234,7 @@ def create_app(infra: Infra | None = None, con=None, notifier=None) -> FastAPI:
         con.execute("DELETE FROM feedback WHERE ref=?", (ref,))
         con.execute("INSERT INTO feedback_history(ref,decision,reason,note,at) VALUES(?,?,?,?,?)",
                     (ref, None, None, "إلغاء القرار", timeutil.iso(timeutil.now())))
-        sync_in_background(con, ref, False)
+        sync_in_background(con, ref, None)
         return {"ok": True}
 
     # ------------------------------------------------------------ الإعدادات والحالة

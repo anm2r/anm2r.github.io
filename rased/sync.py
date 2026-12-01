@@ -36,20 +36,31 @@ def _repo() -> str:
     return os.environ.get("RASED_GITHUB_REPO", "").strip()
 
 
-def remote_list(gh: str, repo: str) -> set[str]:
-    r = subprocess.run([gh, "variable", "get", VAR, "-R", repo], capture_output=True, text=True,
+FB_VAR = "RASED_FEEDBACK"     # {رقم مرجعي: {d: القرار، r: السبب، t: الوقت}} — المصدر المشترك مع الجوال
+
+
+def _get_var(gh: str, repo: str, name: str, default):
+    r = subprocess.run([gh, "variable", "get", name, "-R", repo], capture_output=True, text=True,
                        timeout=60, creationflags=_NOWIN)
     if r.returncode != 0:            # لم يُنشأ بعد
-        return set()
+        return default
     try:
-        return {str(x) for x in json.loads(r.stdout.strip() or "[]")}
+        return json.loads(r.stdout.strip() or json.dumps(default))
     except ValueError:
-        return set()
+        return default
 
 
-def _save(gh: str, repo: str, refs: set[str]) -> None:
-    subprocess.run([gh, "variable", "set", VAR, "-R", repo, "--body", json.dumps(sorted(refs))],
+def _set_var(gh: str, repo: str, name: str, value) -> None:
+    subprocess.run([gh, "variable", "set", name, "-R", repo, "--body", json.dumps(value, ensure_ascii=True)],
                    check=True, capture_output=True, timeout=60, creationflags=_NOWIN)
+
+
+def remote_feedback(gh: str, repo: str) -> dict:
+    data = _get_var(gh, repo, FB_VAR, None)
+    if isinstance(data, dict):
+        return data
+    # ترحيل: القائمة القديمة RASED_FOLLOWED («سأتقدم لها» فقط)
+    return {str(ref): {"d": "applying", "r": None} for ref in _get_var(gh, repo, VAR, [])}
 
 
 def _record(con, ok: bool, msg: str, count: int | None = None) -> str:
@@ -59,41 +70,47 @@ def _record(con, ok: bool, msg: str, count: int | None = None) -> str:
     return msg
 
 
-def sync_change(con: sqlite3.Connection, ref: str, on: bool) -> str:
-    """إضافة منافسة إلى «سأتقدم لها» في GitHub أو حذفها."""
+def _err(e) -> str:
+    err = getattr(e, "stderr", b"") or b""
+    return (err.decode("utf-8", "replace") if isinstance(err, bytes) else str(err))[:200] or str(e)
+
+
+def sync_change(con: sqlite3.Connection, ref: str, decision: str | None, reason: str | None = None) -> str:
+    """تسجيل قرار منافسة واحدة في GitHub (أو حذفه إن كان None) دون المساس بقرارات الجوال الأخرى."""
     repo, gh = _repo(), _gh()
     if not repo or not gh:
         return "المزامنة غير مفعّلة"
     with _lock:
         try:
-            refs = remote_list(gh, repo)
-            before = set(refs)
-            refs.add(str(ref)) if on else refs.discard(str(ref))
-            if refs != before:
-                _save(gh, repo, refs)
-            return _record(con, True, f"«سأتقدم لها» في GitHub: {len(refs)} منافسة", len(refs))
+            fb = remote_feedback(gh, repo)
+            if decision:
+                fb[str(ref)] = {"d": decision, "r": reason, "t": timeutil.iso(timeutil.now())}
+            else:
+                fb.pop(str(ref), None)
+            _set_var(gh, repo, FB_VAR, fb)
+            return _record(con, True, f"تقييماتك في GitHub: {len(fb)}", len(fb))
         except (subprocess.SubprocessError, OSError) as e:
-            err = getattr(e, "stderr", b"") or b""
-            err = err.decode("utf-8", "replace") if isinstance(err, bytes) else str(err)
-            return _record(con, False, f"تعذرت المزامنة: {err[:200] or e}")
+            return _record(con, False, f"تعذرت المزامنة: {_err(e)}")
 
 
 def sync_followed(con: sqlite3.Connection) -> str:
-    """دمج قائمة جهازك مع قائمة GitHub (اتحاد) — للمزامنة اليدوية: python -m rased sync-followed"""
+    """دمج تقييمات جهازك مع تقييمات GitHub (قرار جهازك يغلب للمنافسة نفسها):
+    python -m rased sync-followed"""
     repo, gh = _repo(), _gh()
     if not repo or not gh:
         return "المزامنة غير مفعّلة (RASED_GITHUB_REPO أو gh غير متوفر)"
-    local = {r["ref"] for r in con.execute("SELECT ref FROM feedback WHERE decision='applying'")}
     with _lock:
         try:
-            refs = remote_list(gh, repo) | local
-            _save(gh, repo, refs)
-            return _record(con, True, f"«سأتقدم لها» في GitHub: {len(refs)} منافسة", len(refs))
+            fb = remote_feedback(gh, repo)
+            for r in con.execute("SELECT ref, decision, reason, updated_at FROM feedback"):
+                fb[str(r["ref"])] = {"d": r["decision"], "r": r["reason"], "t": r["updated_at"]}
+            _set_var(gh, repo, FB_VAR, fb)
+            return _record(con, True, f"تقييماتك في GitHub: {len(fb)}", len(fb))
         except (subprocess.SubprocessError, OSError) as e:
-            return _record(con, False, f"تعذرت المزامنة: {e}")
+            return _record(con, False, f"تعذرت المزامنة: {_err(e)}")
 
 
-def sync_in_background(con: sqlite3.Connection, ref: str, on: bool) -> None:
+def sync_in_background(con: sqlite3.Connection, ref: str, decision: str | None, reason: str | None = None) -> None:
     """بعد تغيير القرار في الواجهة: المزامنة في الخلفية حتى لا يتأخر الحفظ."""
     if _repo():
-        threading.Thread(target=sync_change, args=(con, ref, on), daemon=True).start()
+        threading.Thread(target=sync_change, args=(con, ref, decision, reason), daemon=True).start()

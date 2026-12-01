@@ -50,23 +50,38 @@ const GH = {
     if (!r.ok) throw new Error("GitHub HTTP " + r.status);
     return r.status === 204 || r.status === 201 ? true : r.json();
   },
-  async followed() {
-    const v = await this.req("GET", `/repos/${STATIC_MODE.repo}/actions/variables/RASED_FOLLOWED`, null, true);
-    try { return new Set(v ? JSON.parse(v.value || "[]").map(String) : []); } catch (_) { return new Set(); }
+  // تقييماتك: متغير المستودع RASED_FEEDBACK = {رقم مرجعي: {d: القرار، r: السبب، t: الوقت}}
+  // يقرؤه كل تشغيل على GitHub فيتعلم منه الترتيب والترشيح، ويرسل تنبيهات «سأتقدم لها».
+  async feedback() {
+    const v = await this.req("GET", `/repos/${STATIC_MODE.repo}/actions/variables/RASED_FEEDBACK`, null, true);
+    let map = {};
+    try { map = v ? JSON.parse(v.value || "{}") : {}; } catch (_) { map = {}; }
+    if (!v) {   // ترحيل القائمة القديمة RASED_FOLLOWED (سأتقدم لها فقط)
+      const old = await this.req("GET", `/repos/${STATIC_MODE.repo}/actions/variables/RASED_FOLLOWED`, null, true);
+      try { JSON.parse(old?.value || "[]").forEach(ref => { map[ref] = { d: "applying", r: null }; }); } catch (_) { /* لا شيء */ }
+    }
+    this.remember(map);
+    return map;
   },
-  async saveFollowed(set) {
-    const value = JSON.stringify([...set].sort());
+  remember(map) {
+    state.feedback = map;
+    state.followed = new Set(Object.entries(map).filter(([, v]) => v.d === "applying").map(([k]) => String(k)));
+  },
+  async followed() { await this.feedback(); return state.followed; },
+  async saveFeedback(map) {
+    const value = JSON.stringify(map);
     const path = `/repos/${STATIC_MODE.repo}/actions/variables`;
     // PATCH يعيد 204 عند النجاح، و404 إن لم يُنشأ المتغير بعد فننشئه
-    const done = await this.req("PATCH", `${path}/RASED_FOLLOWED`, { name: "RASED_FOLLOWED", value }, true);
-    if (done === null) await this.req("POST", path, { name: "RASED_FOLLOWED", value });
+    const done = await this.req("PATCH", `${path}/RASED_FEEDBACK`, { name: "RASED_FEEDBACK", value }, true);
+    if (done === null) await this.req("POST", path, { name: "RASED_FEEDBACK", value });
   },
-  async setFollow(ref, on) {
-    const set = await this.followed();          // اقرأ آخر نسخة (قد يكون الجهاز غيّرها)
-    on ? set.add(String(ref)) : set.delete(String(ref));
-    await this.saveFollowed(set);
-    state.followed = set;
-    return set;
+  async setDecision(ref, decision, reason) {
+    const map = await this.feedback();          // آخر نسخة (قد يكون جهازك غيّرها)
+    if (decision) map[String(ref)] = { d: decision, r: reason || null, t: new Date().toISOString() };
+    else delete map[String(ref)];
+    await this.saveFeedback(map);
+    this.remember(map);
+    return map;
   },
   async dispatch() {
     await this.req("POST", `/repos/${STATIC_MODE.repo}/actions/workflows/rased.yml/dispatches`, { ref: "main" });
@@ -350,7 +365,7 @@ function summaryCard(t) {
     <p class="summary-place"><span class="nav-icon place-icon" aria-hidden="true"></span>${esc(t.place || "الموقع غير محدد")}</p>
     <div class="summary-labels">
       ${isNewToday(t) ? `<span class="tag new-tag">جديدة اليوم</span>` : ""}
-      ${STATIC_MODE && state.followed?.has(String(t.ref)) ? `<span class="tag">سأتقدم لها</span>` : ""}
+      ${STATIC_MODE && state.feedback?.[String(t.ref)] ? `<span class="tag">${esc({ fits: "تناسبني", not_fit: "لا تناسبني", applying: "سأتقدم لها" }[state.feedback[String(t.ref)].d] || "")}</span>` : ""}
       <span class="pill ${esc(t.class_status)}">${esc(t.class_label)}</span>
       ${t.decision_label ? `<span class="tag">${esc(t.decision_label)}</span>` : ""}
     </div>
@@ -653,38 +668,74 @@ function linkPrompt(why) {
     <a class="btn" href="/settings" data-link>الربط من «الإعدادات»</a></div>`;
 }
 
-// بطاقة «سأتقدم لها» في الجوال (بدل نموذج التقييم الذي يتطلب الخادم)
-function followBox(ref) {
-  if (!GH.linked()) return linkPrompt("لتحديد «سأتقدم لها» من الجوال وتلقي التذكير قبل الإغلاق");
-  const on = state.followed?.has(String(ref));
-  return `<div class="card follow-box" id="followBox">
+// تقييم الفرصة من الجوال: القرار + السبب، يُحفظ في GitHub ويتعلم منه الراصد في الجولة التالية
+const REASONS_POS = ["activity_fit", "location_fit", "agency_fit", "scope_fit", "experience", "other"];
+const REASONS_NEG = ["activity_unfit", "location_unfit", "agency_unfit", "classification_missing", "scope_unfit", "size_unfit", "time_unfit", "other"];
+
+function phoneRateBox(t) {
+  if (!GH.linked()) return linkPrompt("لتقييم الفرص من الجوال (ويتعلم الراصد منها) ولتحديد «سأتقدم لها»");
+  const fb = state.feedback?.[String(t.ref)];
+  const decisions = t.decisions_catalog || { fits: "تناسبني", not_fit: "لا تناسبني", applying: "سأتقدم لها" };
+  return `<div class="card follow-box" id="phoneRate">
     <h2>قرارك</h2>
-    <button type="button" class="btn ${on ? "danger" : ""}" id="followBtn" data-on="${on ? 1 : 0}">
-      ${on ? "إلغاء «سأتقدم لها»" : "سأتقدم لها"}</button>
-    <p class="muted" id="followState">${on ? "تصلك تنبيهات التغيير والتذكير قبل الإغلاق على ntfy." : "حدّدها لتصلك تنبيهات تغيير الموعد أو التصنيف، وتذكير قبل الإغلاق بثلاثة أيام ثم يوم ثم يوم الإغلاق."}</p>
+    <div class="decisions" role="group" aria-label="القرار">
+      ${Object.entries(decisions).map(([k, v]) => `<button type="button" data-d="${k}" aria-pressed="${fb?.d === k}">${esc(v)}</button>`).join("")}
+    </div>
+    <label for="phoneReason">السبب — هو ما يتعلمه الراصد (مستحسن)</label>
+    <select id="phoneReason"></select>
+    <div class="row" style="margin-top:12px">
+      <button class="btn" type="button" id="phoneSave" disabled>تأكيد القرار</button>
+      <button class="btn danger" type="button" id="phoneClear" style="flex:.6" ${fb ? "" : "hidden"}>إلغاء القرار</button>
+    </div>
+    <p class="muted" id="phoneSaved">${fb ? `محفوظ: ${esc(decisions[fb.d] || fb.d)}${fb.r && t.reasons_catalog?.[fb.r] ? " — " + esc(t.reasons_catalog[fb.r]) : ""}` : "لم يُسجَّل قرار بعد."}
+      يُطبَّق على الترتيب والترشيح من الجولة القادمة. «سأتقدم لها» تُرسل لك تنبيهات التغيير والتذكير قبل الإغلاق.</p>
   </div>`;
 }
 
-async function wireFollow(ref) {
-  const btn = document.getElementById("followBtn");
-  if (!btn) return;
-  if (!state.followed) {                                  // قراءة القائمة إن لم تُقرأ بعد
-    try { state.followed = await GH.followed(); } catch (_) { /* لا شيء */ }
-    document.getElementById("followBox").outerHTML = followBox(ref);
-    return wireFollow(ref);
+async function wirePhoneRate(t) {
+  const box = document.getElementById("phoneRate");
+  if (!box) return;
+  if (!state.feedback) {                                  // قراءة التقييمات إن لم تُقرأ بعد
+    try { await GH.feedback(); } catch (e) { toast("تعذر قراءة تقييماتك: " + e.message, 7000); }
+    box.outerHTML = phoneRateBox(t);
+    if (!state.feedback) return;
+    return wirePhoneRate(t);
   }
-  btn.addEventListener("click", async () => {
-    const on = btn.dataset.on !== "1";
-    btn.disabled = true;
+  const fb = state.feedback[String(t.ref)];
+  const reasons = t.reasons_catalog || {};
+  let chosen = fb?.d || null;
+  const sel = document.getElementById("phoneReason");
+  const save = document.getElementById("phoneSave");
+  const fill = () => {
+    const keys = chosen === "not_fit" ? REASONS_NEG : REASONS_POS;
+    sel.innerHTML = `<option value="">— بدون سبب —</option>` + keys.filter(k => reasons[k])
+      .map(k => `<option value="${k}" ${fb?.r === k && fb?.d === chosen ? "selected" : ""}>${esc(reasons[k])}</option>`).join("");
+  };
+  const dirty = () => { save.disabled = !chosen || (fb?.d === chosen && (fb?.r || "") === sel.value); };
+  fill(); dirty();
+  box.querySelectorAll(".decisions button").forEach(b => b.addEventListener("click", () => {
+    chosen = b.dataset.d;
+    box.querySelectorAll(".decisions button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+    fill(); dirty();
+  }));
+  sel.addEventListener("change", dirty);
+  const run = async (decision, reason, msg) => {
+    box.querySelectorAll("button, select").forEach(el => { el.disabled = true; });
     try {
-      await GH.setFollow(ref, on);
-      document.getElementById("followBox").outerHTML = followBox(ref);
-      wireFollow(ref);
-      toast(on ? "حُفظت: «سأتقدم لها» — تصلك التنبيهات من الجولة القادمة" : "أُلغيت من «سأتقدم لها»", 6000);
+      await GH.setDecision(t.ref, decision, reason);
+      box.outerHTML = phoneRateBox(t);
+      wirePhoneRate(t);
+      toast(msg, 6000);
     } catch (e) {
-      btn.disabled = false;
+      box.querySelectorAll("button, select").forEach(el => { el.disabled = false; });
       toast("تعذر الحفظ: " + e.message, 8000);
     }
+  };
+  save.addEventListener("click", () => run(chosen, sel.value || null,
+    chosen === "applying" ? "حُفظ: «سأتقدم لها» — تصلك التنبيهات والتذكير من الجولة القادمة"
+                          : "حُفظ قرارك — يتعلم منه الراصد في الجولة القادمة"));
+  document.getElementById("phoneClear").addEventListener("click", () => {
+    if (confirm("إلغاء القرار المحفوظ لهذه المنافسة؟")) run(null, null, "أُلغي القرار");
   });
 }
 
@@ -692,10 +743,11 @@ async function viewTender(ref) {
   setTab(null);
   const t = await api("GET", "/api/tenders/" + encodeURIComponent(ref));
   if (STATIC_MODE) {
-    $view.innerHTML = `${detailCard(t)}${followBox(ref)}
-      <div class="card tender-reasons"><h2>أسباب الملاءمة</h2><div class="kv">${(t.fit_reasons || []).map(esc).join("<br>") || "—"}</div></div>`;
-    document.getElementById("rateLink")?.closest("a, button")?.setAttribute("hidden", "");
-    wireFollow(ref);
+    $view.innerHTML = `${detailCard(t)}${phoneRateBox(t)}
+      <div class="card tender-reasons"><h2>لماذا هذه الدرجة؟</h2><div class="kv">${(t.fit_reasons || []).map(esc).join("<br>") || "—"}</div></div>`;
+    const rl = document.getElementById("rateLink");          // «تقييم الفرصة» ينزل إلى بطاقة القرار
+    rl?.addEventListener("click", (e) => { e.preventDefault(); document.getElementById("phoneRate")?.scrollIntoView({ block: "start" }); });
+    wirePhoneRate(t);
     return;
   }
   let fb = t.feedback;

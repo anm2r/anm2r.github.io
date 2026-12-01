@@ -31,6 +31,21 @@ def test_reminder_from_github_list_once_per_stage(con, monkeypatch, notifier):
     assert set(monitored_refs(con)) >= {"R1", "R2"}               # تُراقب تغييراتها أيضًا
 
 
+def test_feedback_from_github_variable_drives_learning_and_reminders(con, monkeypatch):
+    from rased.ci import import_feedback
+    from rased.rounds import applying_refs
+    from rased.scoring import train
+    _insert(con, "F1", "2027-01-01T10:00:00+03:00")
+    _insert(con, "F2", "2027-01-01T10:00:00+03:00")
+    monkeypatch.setenv("RASED_FEEDBACK", json.dumps({
+        "F1": {"d": "applying", "r": "agency_fit"}, "F2": {"d": "not_fit", "r": "bogus"}, "F3": {"d": "x"}}))
+    assert import_feedback(con) == 2                       # قرار غير معروف يُتجاهل
+    rows = {r["ref"]: (r["decision"], r["reason"]) for r in con.execute("SELECT * FROM feedback")}
+    assert rows == {"F1": ("applying", "agency_fit"), "F2": ("not_fit", None)}   # سبب غير معروف ← بلا سبب
+    assert "F1" in applying_refs(con)
+    assert train(con).n == 2                               # يتعلم منها الترتيب
+
+
 def test_class_label_does_not_reveal_my_classifications():
     t = {"class_required": 1, "classification": "قطاع التشييد والبناء"}
     ok = class_gate(t, ["قطاع التشييد والبناء"])

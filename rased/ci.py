@@ -43,6 +43,35 @@ def _public(obj):
     return obj
 
 
+def import_feedback(con) -> int | None:
+    """RASED_FEEDBACK (متغير المستودع، يكتبه الجوال وجهازك) ← جدول التقييمات. هو المصدر الوحيد للتقييمات
+    على GitHub، فيُستبدل الجدول بمحتواه. منه يتعلم الترتيب، ومنه «سأتقدم لها» للتنبيهات والتذكير."""
+    raw = os.environ.get("RASED_FEEDBACK", "").lstrip("﻿").strip()
+    if not raw:
+        return None
+    from .settings import ALLOWED_REASONS, DECISIONS
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        log.warning("RASED_FEEDBACK ليس JSON صالحًا — تُجوهل")
+        return None
+    now = timeutil.iso(timeutil.now())
+    con.execute("DELETE FROM feedback")
+    n = 0
+    for ref, v in (data.items() if isinstance(data, dict) else []):
+        d = (v or {}).get("d")
+        if d not in DECISIONS:
+            continue
+        r = (v or {}).get("r")
+        r = r if r in ALLOWED_REASONS else None
+        at = (v or {}).get("t") or now
+        con.execute("INSERT INTO feedback(ref,decision,reason,note,created_at,updated_at) VALUES(?,?,?,?,?,?)",
+                    (str(ref), d, r, None, at, at))
+        n += 1
+    log.info("التقييمات من GitHub: %s", n)
+    return n
+
+
 async def run_ci(infra: Infra, manual: bool, backlog_minutes: float) -> dict:
     from .etimad import EtimadSource
     from .notify import Notifier
@@ -51,6 +80,7 @@ async def run_ci(infra: Infra, manual: bool, backlog_minutes: float) -> dict:
     from . import settings as settings_mod
 
     con = connect(infra.db_path)
+    import_feedback(con)
     s = settings_mod.get_all(con)
     if manual:
         kv_set(con, "manual_request", timeutil.iso(timeutil.now()))

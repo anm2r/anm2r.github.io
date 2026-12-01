@@ -119,9 +119,17 @@ async def _read_details(con, src: Source, items, at: str, budget_end, clock, on_
             _apply_relations(con, ref, await src.relations(id_str), at)
         except Exception as e:  # noqa: BLE001
             failed += 1
+            kv_set(con, f"detail_fail:{ref}", (kv_get(con, f"detail_fail:{ref}") or 0) + 1)
             log.warning("تعذرت تفاصيل %s: %s", ref, e)
         done += 1
     return failed, done
+
+
+MAX_DETAIL_FAILS = 3      # منافسة تتعذر تفاصيلها 3 مرات لا تُعاد في الاستكمال (توفير وقت كل جولة)
+
+
+def _gave_up(con, ref: str) -> bool:
+    return (kv_get(con, f"detail_fail:{ref}") or 0) >= MAX_DETAIL_FAILS
 
 
 async def _read_basic(con, src: Source, refs, budget_end, clock, should_stop=None) -> int:
@@ -154,8 +162,10 @@ _CORE_SQL = ("(CASE WHEN activity LIKE '%مقاولات%' OR activity LIKE '%ص�
 def backlog_count(con, at: str | None = None) -> int:
     """منافسات مفتوحة لم تكتمل تفاصيلها (التصنيف أو مدة العقد)."""
     at = at or timeutil.iso(timeutil.now())
-    return con.execute(f"SELECT COUNT(*) n FROM tenders WHERE (details_ok=0 OR COALESCE(basic_ok,0)=0) AND {_OPEN}",
-                       (at,)).fetchone()["n"]
+    rows = con.execute(f"SELECT ref, details_ok FROM tenders WHERE (details_ok=0 OR COALESCE(basic_ok,0)=0) AND {_OPEN}",
+                       (at,)).fetchall()
+    # ما تعذرت تفاصيله 3 مرات لا يُحسب متأخرًا (لن يُعاد)
+    return sum(1 for r in rows if r["details_ok"] or not _gave_up(con, r["ref"]))
 
 
 async def enrich_backlog(con, src: Source, budget_minutes: float, should_stop=None, clock=timeutil.now) -> dict:
@@ -165,7 +175,7 @@ async def enrich_backlog(con, src: Source, budget_minutes: float, should_stop=No
     end = clock() + timedelta(minutes=budget_minutes)
     rel = [(r["ref"], r["id_str"]) for r in con.execute(
         f"SELECT ref, id_str FROM tenders WHERE details_ok=0 AND {_OPEN} ORDER BY {_CORE_SQL}, first_seen_at DESC",
-        (at,))]
+        (at,)) if not _gave_up(con, r["ref"])]
     _, d1 = await _read_details(con, src, rel, at, end, clock, should_stop=should_stop)
     basic = [r["ref"] for r in con.execute(
         f"SELECT ref FROM tenders WHERE COALESCE(basic_ok,0)=0 AND details_ok=1 AND {_OPEN} "
