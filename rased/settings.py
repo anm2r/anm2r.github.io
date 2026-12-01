@@ -93,7 +93,7 @@ class SettingsError(ValueError):
 def env_overrides() -> dict:
     """RASED_SETTINGS_JSON: إعدادات من البيئة (أسرار GitHub) تُطبَّق فوق المحفوظ ولا تُكتب في قاعدة البيانات.
     على GitHub تكون القاعدة في مستودع عام، فموضوع ntfy والبريد لا يُحفظان فيها أبدًا."""
-    raw = os.environ.get("RASED_SETTINGS_JSON", "").strip()
+    raw = os.environ.get("RASED_SETTINGS_JSON", "").lstrip("﻿").strip()   # BOM من أدوات Windows
     if not raw:
         return {}
     try:
