@@ -1,0 +1,7 @@
+# HTTPS تلقائي بشهادة Let's Encrypt مجانية لاسم النطاق في RASED_DOMAIN
+# (نطاق فرعي مجاني من DuckDNS يكفي، مثل rased-xyz.duckdns.org)
+{$RASED_DOMAIN} {
+	encode zstd gzip
+	reverse_proxy web:8080
+	header -Server
+}

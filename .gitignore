@@ -1,0 +1,21 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+# الأسرار والبيانات لا تدخل المستودع أبدًا
+secrets/
+data/
+*.db
+*.db-wal
+*.db-shm
+deploy/.env
+gmail_token.json
+client_secret*.json
+smtp.json
+vapid.json
+auth.json
+telegram.json
+backups/
+report-preview.html
+site/
+state/

@@ -1,0 +1,40 @@
+# اختبار: هل تستجيب منصة اعتماد لخوادم GitHub؟ (قراءة منافسة حقيقية وتصنيفها، مباشرة ثم عبر Chromium)
+name: etimad-check
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - run: python -m playwright install --with-deps chromium
+      - name: الموقع الجغرافي لخادم GitHub
+        run: curl -s https://ipinfo.io/json | python -c "import sys,json;d=json.load(sys.stdin);print(d.get('country'),d.get('region'),d.get('org'))"
+      - name: طلب مباشر
+        env: { RASED_DATA_DIR: /tmp/rased/data, RASED_SECRETS_DIR: /tmp/rased/secrets }
+        run: python -m rased fetch-one
+        continue-on-error: true
+      - name: عبر المتصفح
+        env: { RASED_DATA_DIR: /tmp/rased/data, RASED_SECRETS_DIR: /tmp/rased/secrets }
+        run: python -m rased fetch-one --browser
+        continue-on-error: true
+      - name: المسح الشامل لمنطقة مكة (صفحة واحدة)
+        env: { RASED_DATA_DIR: /tmp/rased/data, RASED_SECRETS_DIR: /tmp/rased/secrets }
+        run: |
+          python - <<'EOF'
+          import asyncio
+          from rased.etimad import EtimadSource
+          async def go():
+              async with EtimadSource() as s:
+                  items, total = await s.active_page([2], 1, 24)
+                  print("active Makkah tenders:", total, "page items:", len(items), "browser:", s.used_browser)
+          asyncio.run(go())
+          EOF

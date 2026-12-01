@@ -1,0 +1,45 @@
+# التشغيل:  cd deploy && cp .env.example .env && (عدّل .env) && docker compose up -d --build
+# قابل للنقل كما هو إلى أي خادم Linux عليه Docker (Oracle، Hetzner، Google Cloud، جهاز منزلي...).
+name: rased
+
+x-app: &app
+  build: { context: .., dockerfile: deploy/Dockerfile }
+  image: rased-etimad:latest
+  restart: unless-stopped
+  env_file: .env
+  environment:
+    TZ: Asia/Riyadh
+  volumes:
+    - rased-data:/data                 # قاعدة البيانات والتقييمات (دائمة بين التشغيلات)
+    - ${RASED_SECRETS_HOST:-/etc/rased}:/secrets   # الأسرار خارج المستودع (صلاحية 700)
+  logging:
+    driver: json-file
+    options: { max-size: "5m", max-file: "3" }
+
+services:
+  web:
+    <<: *app
+    command: ["python", "-m", "rased", "serve", "--port", "8080"]
+    expose: ["8080"]
+
+  worker:
+    <<: *app
+    command: ["python", "-m", "rased", "worker"]
+    shm_size: "512mb"                  # Chromium
+    healthcheck: { disable: true }
+
+  caddy:
+    image: caddy:2.8
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    env_file: .env
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on: [web]
+
+volumes:
+  rased-data:
+  caddy-data:
+  caddy-config:

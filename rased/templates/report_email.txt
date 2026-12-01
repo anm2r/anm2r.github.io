@@ -1,0 +1,27 @@
+{{ r.subject }}
+{{ coverage_line }}
+
+== منافسات قد تناسبك ({{ r.candidates|length }}) ==
+{% for t in r.candidates %}
+- {{ t.name }}
+  {{ t.class_label }}
+  آخر موعد للتقديم: {{ t.deadline_label }}
+  فتح إعلان اعتماد: {{ t.etimad_url }}
+  تقييم الفرصة: {{ t.rate_url }}
+{% else %}
+{% if r.coverage == "full" %}لا توجد منافسات جديدة مرشحة اليوم.{% else %}لم تُرصد منافسات مرشحة حتى آخر فحص ناجح.{% endif %}
+{% endfor %}
+
+== جميع فرص منطقة مكة المكرمة ({{ r.makkah|length }}) ==
+{% for t in r.makkah %}
+- {{ t.name }}
+  {{ t.class_label }}
+  آخر موعد للتقديم: {{ t.deadline_label }}
+  فتح إعلان اعتماد: {{ t.etimad_url }}
+  تقييم الفرصة: {{ t.rate_url }}
+{% endfor %}
+
+== ملخص بقية المناطق ==
+{% for name, n in r.other_regions %}{{ name }}: {{ n }}
+{% endfor %}
+القائمة الكاملة: {{ full_list_url }}

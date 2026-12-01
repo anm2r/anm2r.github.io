@@ -1,0 +1,22 @@
+[project]
+name = "rased-etimad"
+version = "2.0.0"
+description = "راصد اعتماد — رصد منافسات منصة اعتماد بتقرير يومي وتعلّم من التقييم"
+requires-python = ">=3.11"
+dependencies = [
+  "fastapi>=0.110",
+  "uvicorn>=0.29",
+  "httpx>=0.27",
+  "jinja2>=3.1",
+  "itsdangerous>=2.1",
+  "playwright>=1.45",
+  "pywebpush>=2.0",
+  "tzdata",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "google-auth-oauthlib>=1.2"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

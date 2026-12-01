@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"></head>
+<body style="margin:0;background:#f3f4f6;font-family:Tahoma,'Segoe UI',Arial,sans-serif;direction:rtl;text-align:right;">
+<div style="max-width:620px;margin:0 auto;padding:14px 12px;">
+  <div style="background:#9b1c1c;color:#fff;border-radius:14px;padding:16px;">
+    <div style="font-size:20px;font-weight:700;">تعذر الرصد اليوم</div>
+    <div style="font-size:14px;margin-top:6px;">لم تنجح أي جولة بحث في اعتماد اليوم، لذلك لا يمكن الجزم بعدم وجود منافسات جديدة.</div>
+  </div>
+  <div style="background:#fff;border-radius:10px;padding:12px;margin-top:10px;font-size:14px;color:#374151;line-height:1.8;">
+    آخر فحص ناجح: <b>{{ ar_datetime(r.last_success) }}</b><br>
+    ستستأنف الجولة التالية من آخر فحص ناجح تلقائيًا، فلن تضيع المنافسات المنشورة خلال فترة التعذر.<br>
+    <a href="{{ app_url }}/status" style="color:#0f5132;font-weight:700;">حالة الرصد وسجل الجولات</a>
+  </div>
+</div>
+</body>
+</html>

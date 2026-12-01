@@ -1,0 +1,35 @@
+{# بطاقة منافسة للبريد — أنماط مضمّنة لتوافق تطبيقات البريد على الجوال #}
+{% set cls_colors = {"not_required": ("#e7f6ec", "#1d6b3a"), "ok": ("#e7f6ec", "#1d6b3a"),
+                     "blocked": ("#fde8e8", "#9b1c1c"), "unknown": ("#fff6db", "#7a5a00")} %}
+{% set bg, fg = cls_colors[t.class_status] %}
+<div style="border:1px solid #e3e6ea;border-radius:12px;padding:14px 14px 12px;margin:0 0 12px;background:#ffffff;">
+  <div style="font-size:12px;color:#6b7280;margin-bottom:4px;">
+    {{ t.agency or "جهة غير محددة" }}{% if t.score is not none %} · ملاءمة {{ t.score }}{% endif %}{% if t.decision_label %} · قرارك: {{ t.decision_label }}{% endif %}
+  </div>
+  <div style="font-size:16px;line-height:1.55;font-weight:700;color:#111827;margin-bottom:8px;">{{ t.name }}</div>
+  <div style="display:block;background:{{ bg }};color:{{ fg }};border-radius:8px;padding:7px 10px;font-size:13px;font-weight:700;margin-bottom:6px;">
+    {{ t.class_label }}
+  </div>
+  <div style="display:block;background:#eef2ff;color:#1e3a8a;border-radius:8px;padding:7px 10px;font-size:13px;font-weight:700;margin-bottom:8px;">
+    آخر موعد لتقديم العروض: {{ t.deadline_label }}
+  </div>
+  <div style="font-size:13px;color:#374151;line-height:1.7;">
+    المكان: {{ t.place }}<br>
+    النشاط الأساسي: <b>{{ t.activity or "—" }}</b>{% if t.ttype %} · {{ t.ttype }}{% endif %}<br>
+    قيمة وثائق المنافسة: <b>{% if t.booklet_price %}{{ "{:,.0f}".format(t.booklet_price) }} ريال{% elif not t.basic_ok %}لم تُقرأ بعد{% elif t.booklet_price == 0 %}مجانية{% else %}—{% endif %}</b>
+    · مدة العقد: <b>{{ t.contract_duration or "لم تُقرأ بعد" }}</b><br>
+    تاريخ النشر: <span style="direction:ltr;unicode-bidi:embed;">{{ (t.published_at or "—")[:10] }}</span>
+    · فتح العروض: <span style="direction:ltr;unicode-bidi:embed;">{{ (t.opening or "—")[:16]|replace("T", " ") }}</span><br>
+    الرقم المرجعي: <span style="direction:ltr;unicode-bidi:embed;">{{ t.ref }}</span>
+  </div>
+  <table role="presentation" cellpadding="0" cellspacing="0" style="width:100%;margin-top:12px;border-collapse:separate;border-spacing:0;">
+    <tr>
+      <td style="width:50%;padding-left:4px;">
+        <a href="{{ t.etimad_url }}" style="display:block;text-align:center;background:#0f5132;color:#ffffff;text-decoration:none;font-weight:700;font-size:14px;padding:11px 6px;border-radius:9px;">فتح إعلان اعتماد</a>
+      </td>
+      <td style="width:50%;padding-right:4px;">
+        <a href="{{ t.rate_url }}" style="display:block;text-align:center;background:#ffffff;color:#0f5132;border:2px solid #0f5132;text-decoration:none;font-weight:700;font-size:14px;padding:9px 6px;border-radius:9px;">تقييم الفرصة</a>
+      </td>
+    </tr>
+  </table>
+</div>

@@ -1,0 +1,10 @@
+.venv
+**/__pycache__
+.pytest_cache
+deploy/.env
+secrets
+data
+backups
+*.db*
+client_secret*.json
+gmail_token.json

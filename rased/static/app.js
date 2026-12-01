@@ -1,0 +1,869 @@
+/* راصد اعتماد — واجهة PWA خفيفة بلا مكتبات */
+"use strict";
+
+const $view = document.getElementById("view");
+const state = { me: null, settings: null };
+
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function toast(msg, ms = 3200) {
+  const t = document.getElementById("toast");
+  t.textContent = msg; t.classList.add("show");
+  clearTimeout(toast._h); toast._h = setTimeout(() => t.classList.remove("show"), ms);
+}
+
+class AuthError extends Error {}
+
+async function api(method, path, body) {
+  const opt = { method, headers: { "Accept": "application/json" }, credentials: "same-origin" };
+  if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  if (method !== "GET" && state.me) opt.headers["X-CSRF"] = state.me.csrf;
+  const r = await fetch(path, opt);
+  if (r.status === 401) throw new AuthError("login");
+  let j = null; try { j = await r.json(); } catch (_) { /* لا شيء */ }
+  if (!r.ok) throw new Error(j?.error || (typeof j?.detail === "string" ? j.detail : "HTTP " + r.status));
+  return j;
+}
+
+/* ------------------------------------------------------------ الدخول */
+function renderLogin() {
+  state.me = null;
+  setTab(null);
+  document.body.classList.add("is-login");
+  document.getElementById("tabs").hidden = true;
+  document.getElementById("lastok").hidden = true;
+  document.getElementById("scanProgress").hidden = true;
+  document.getElementById("scanBtn").hidden = true;
+  $view.innerHTML = `
+  <form class="login card" id="loginForm">
+    <h1>تسجيل الدخول</h1>
+    <p class="muted">سجل تفضيلاتك وتقييماتك محمي بكلمة مرور خاصة.</p>
+    <label for="pw">كلمة المرور</label>
+    <input id="pw" type="password" autocomplete="current-password" required>
+    <div style="margin-top:14px"><button class="btn" type="submit">دخول</button></div>
+    <p class="muted" id="loginErr"></p>
+  </form>`;
+  document.getElementById("loginForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("POST", "/api/login", { password: document.getElementById("pw").value });
+      await loadMe(); route();
+    } catch (err) { document.getElementById("loginErr").textContent = err.message; }
+  });
+}
+
+async function loadMe() {
+  state.me = await api("GET", "/api/me");
+  const el = document.getElementById("lastok");
+  el.textContent = "آخر رصد ناجح: " + state.me.last_success_short;
+  el.title = "آخر رصد ناجح: " + state.me.last_success_label;
+  el.hidden = false;
+  document.body.classList.remove("is-login");
+  document.getElementById("tabs").hidden = false;
+  document.getElementById("scanBtn").hidden = false;
+  scanPoll();
+}
+
+/* ------------------------------------------------------------ زر «رصد الآن» */
+// يطلب جولة فورية في أي وقت، ثم يتابع حالتها حتى تنتهي ويحدّث الشاشة الحالية.
+const scan = { timer: null, watching: false, baseline: null };
+const REFRESH_VIEWS = ["/", "/all", "/today", "/makkah", "/candidates", "/applying", "/status"];
+
+function scanSet(label, busy, title) {
+  const b = document.getElementById("scanBtn");
+  document.getElementById("scanLabel").textContent = busy ? "حالة الرصد" : label;
+  const progress = document.getElementById("scanProgress");
+  progress.hidden = !busy;
+  if (progress.textContent !== label) progress.textContent = busy ? label : "";
+  b.disabled = busy; b.classList.toggle("busy", busy); b.title = title || "";
+}
+
+function minutesSince(iso) {
+  const t = Date.parse(iso || "");
+  return isNaN(t) ? null : Math.max(0, Math.round((Date.now() - t) / 60000));
+}
+
+async function scanPoll() {
+  clearTimeout(scan.timer);
+  let st;
+  try { st = await api("GET", "/api/scan"); }
+  catch (e) { if (e instanceof AuthError) return; scan.timer = setTimeout(scanPoll, 8000); return; }
+  const hb = minutesSince(st.worker_heartbeat);
+  const workerDown = hb === null || hb > 2;
+  if (st.running) {
+    const m = minutesSince(st.running.started_at);
+    const p = st.progress;
+    // مثل: «المسح الشامل 3/10» أو «التفاصيل 5/12»
+    const step = p ? `${p.phase}${p.done ? " " + p.done + (p.total ? "/" + p.total : "") : ""}` : "";
+    scanSet(step ? `جارٍ الرصد: ${step}` : "جارٍ الرصد…", true, `بدأت الجولة منذ ${m ?? 0} دقيقة`);
+    scan.watching = true;
+  } else if (st.requested) {
+    scanSet(workerDown ? "العامل متوقف" : "يبدأ الرصد…", true,
+      workerDown ? "العامل لا يعمل؛ شغّل start-rased.ps1 أو أعد تشغيل الجهاز" : "سيبدأ العامل الجولة خلال ثوانٍ");
+    scan.watching = true;
+  } else {
+    scanSet("رصد الآن", false, st.backlog
+      ? `مسح منصة اعتماد الآن · تفاصيل ${st.backlog} منافسة تُستكمل في الخلفية`
+      : "مسح منصة اعتماد ورصد المنافسات الآن");
+    if (scan.watching && st.last && st.last.id !== scan.baseline) {
+      scan.watching = false;
+      const l = st.last;
+      // نتيجة ثابتة أعلى الشاشة حتى يخفيها المستخدم، والقوائم تُرتَّب «الأحدث رصدًا» فيظهر الجديد أولًا
+      state.scanResult = l;
+      if (l.status === "ok" && l.new_count) ["all", "makkah", "candidates"].forEach(v => {
+        const p = listPreferences.get(v) || { query: "" };
+        p.sort = "found"; listPreferences.set(v, p);
+      });
+      try { await loadMe(); } catch (_) { /* لا شيء */ }
+      if (REFRESH_VIEWS.includes(location.pathname)) route(true);
+      return;
+    }
+    showLastScan(st.last);
+    return;   // لا جولة نشطة: لا حاجة للمتابعة
+  }
+  scan.timer = setTimeout(scanPoll, 4000);
+}
+
+const timeAr = (iso) => { const t = Date.parse(iso || ""); return isNaN(t) ? "" :
+  new Date(t).toLocaleTimeString("ar-SA-u-nu-latn", { timeZone: "Asia/Riyadh", hour: "numeric", minute: "2-digit" }); };
+
+// في الشريط العلوي دائمًا: «آخر رصد: 10:30 ص · 8 جديدة»
+function showLastScan(l) {
+  const el = document.getElementById("lastok");
+  if (!l || l.status === "running" || !l.finished_at) return;
+  const res = l.status === "failed" ? "تعذر" : `${l.new_count ?? 0} جديدة`;
+  el.textContent = `آخر رصد: ${timeAr(l.finished_at)} · ${res}`;
+  el.title = `آخر جولة: ${l.fetched ?? 0} منافسة فُحصت، منها ${l.new_count ?? 0} جديدة — اضغط لسجل الرصد`;
+}
+
+// شريط نتيجة آخر «رصد الآن» أعلى الشاشات
+function scanBanner() {
+  const l = state.scanResult;
+  if (!l) return "";
+  const cls = l.status === "ok" ? "ok" : l.status === "partial" ? "warn" : "bad";
+  const body = l.status === "failed"
+    ? `تعذر الرصد الساعة ${timeAr(l.finished_at)}: ${esc((l.error || "خطأ غير معروف").slice(0, 140))}`
+    : `اكتمل الرصد الساعة ${timeAr(l.finished_at)}: فُحصت <b>${l.fetched ?? 0}</b> منافسة، منها <b>${l.new_count ?? 0}</b> جديدة`
+      + (l.status === "partial" ? ` (تغطية جزئية)` : "")
+      + (l.new_count ? ` — تظهر أولًا بعلامة «جديدة اليوم».` : " — لا جديد منذ الجولة السابقة.");
+  return `<div class="banner ${cls} scan-result" role="status"><span>${body}</span>
+    <button type="button" class="text-btn" id="dismissScan" aria-label="إخفاء نتيجة الرصد">إخفاء</button></div>`;
+}
+
+document.addEventListener("click", (e) => {
+  if (e.target.id !== "dismissScan") return;
+  state.scanResult = null;
+  e.target.closest(".scan-result")?.remove();
+});
+
+async function startScan() {
+  scanSet("يبدأ الرصد…", true);
+  try {
+    const st = await api("POST", "/api/run-now");
+    scan.baseline = st.last ? st.last.id : null;
+    scan.watching = true;
+    toast(st.message);
+  } catch (e) {
+    if (e instanceof AuthError) return renderLogin();
+    toast(e.message, 6000);
+  }
+  scanPoll();
+}
+
+document.getElementById("scanBtn").addEventListener("click", startScan);
+
+/* ------------------------------------------------------------ البطاقات */
+// قائمة اعتماد تعيد أحيانًا 0 لكراسة قيمتها الفعلية في صفحة المنافسة أعلى، فلا نقول «مجانية» قبل قراءتها
+const priceLabel = (p, basicOk) => p > 0 ? Math.round(p).toLocaleString("en-US") + " ريال"
+  : (basicOk ? (p === 0 ? "مجانية" : "—") : "لم تُقرأ بعد");
+
+// «2026-12-30T10:00:00+03:00» ← «2026-12-30 10:00» (توقيت مكة كما يعرضه اعتماد)
+const dt = (iso, withTime = true) => {
+  const m = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/.exec(iso || "");
+  return m ? (withTime ? `${m[1]} ${m[2]}` : m[1]) : "—";
+};
+
+// «جديدة اليوم»: رُصدت لأول مرة اليوم بتوقيت مكة (first_seen_at بتوقيت +03:00)
+const todayRiyadh = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Riyadh" });
+const isNewToday = (t) => (t.first_seen_at || "").slice(0, 10) === todayRiyadh();
+
+function summaryCard(t) {
+  const title = `/t/${encodeURIComponent(t.ref)}`;
+  const hoursLeft = (Date.parse(t.deadline) - Date.now()) / 3600000;
+  const urgency = hoursLeft >= 0 && hoursLeft < 72 ? "soon" : hoursLeft < 0 ? "closed" : "";
+  return `<article class="card summary-card">
+    <div class="summary-head">
+      <span class="meta">${esc(t.agency || "جهة غير محددة")}</span>
+      <span class="score-tag" aria-label="درجة الملاءمة ${esc(t.score)} من 100">${esc(t.score)} <small>ملاءمة</small></span>
+    </div>
+    <h3><a class="title" href="${title}" data-link>${esc(t.name)}</a></h3>
+    <p class="summary-place"><span class="nav-icon place-icon" aria-hidden="true"></span>${esc(t.place || "الموقع غير محدد")}</p>
+    <div class="summary-labels">
+      ${isNewToday(t) ? `<span class="tag new-tag">جديدة اليوم</span>` : ""}
+      <span class="pill ${esc(t.class_status)}">${esc(t.class_label)}</span>
+      ${t.decision_label ? `<span class="tag">${esc(t.decision_label)}</span>` : ""}
+    </div>
+    <div class="summary-foot">
+      <div class="deadline-summary ${urgency}">
+        <span class="muted">${urgency === "soon" ? "يُغلق قريبًا" : urgency === "closed" ? "أُغلق التقديم" : "آخر موعد للتقديم"}</span>
+        <strong>${esc(t.deadline_display || "غير متاح")}</strong>
+      </div>
+      <a class="details-link" href="${title}" data-link aria-label="تفاصيل: ${esc(t.name)}">التفاصيل <span aria-hidden="true">←</span></a>
+    </div>
+  </article>`;
+}
+
+function detailCard(t) {
+  const dec = `<span data-card-decision ${t.decision_label ? "" : "hidden"}> · <span class="tag">${esc(t.decision_label || "")}</span></span>`;
+  const dur = t.contract_duration || (t.basic_ok ? "غير محددة" : "لم تُقرأ بعد");
+  return `
+  <article class="card tender-detail">
+    <div class="meta">${t.ttype ? `<span class="ttype">${esc(t.ttype)}</span> ` : ""}${esc(t.agency || "جهة غير محددة")}
+      · ملاءمة ${esc(t.score)}${dec}</div>
+    <h1 class="title">${esc(t.name)}</h1>
+    <div class="activity"><span>النشاط</span> ${esc(actOf(t))}${t.activity ? ` <small>— ${esc(t.activity)}</small>` : ""}</div>
+    <div class="pill ${esc(t.class_status)}">${esc(t.class_label)}</div>
+    <div class="pill deadline">آخر موعد لتقديم العروض: ${esc(t.deadline_display || "موعد التقديم غير متاح")}
+      ${t.deadline ? `<span class="countdown" data-deadline="${esc(t.deadline)}"></span>` : ""}</div>
+    <div class="facts">
+      <div><span>قيمة وثائق المنافسة</span><b>${esc(priceLabel(t.booklet_price, t.basic_ok))}</b></div>
+      <div><span>مدة العقد</span><b>${esc(dur)}</b></div>
+      <div><span>تاريخ النشر</span><b class="ltr">${esc(dt(t.published_at, false))}</b></div>
+      <div><span>تاريخ ووقت فتح العروض</span><b class="ltr">${esc(dt(t.opening))}</b></div>
+    </div>
+    <div class="kv">المكان: <b>${esc(t.place)}</b><br>
+      الرقم المرجعي: <b class="ltr">${esc(t.ref)}</b></div>
+    <div class="actions">
+      <a class="btn" href="#rate" id="rateLink">تقييم الفرصة</a>
+      <a class="btn outline" href="${esc(t.etimad_url)}" target="_blank" rel="noopener">فتح إعلان اعتماد</a>
+    </div>
+  </article>`;
+}
+
+const list = (items, empty) => items.length
+  ? `<div class="cards-grid">${items.map(summaryCard).join("")}</div>`
+  : `<div class="empty card">${esc(empty)}</div>`;
+
+/* ------------------------------------------------------------ الفرز: النشاط الرئيسي ومكان المنافسة */
+const ALL = "__all__";
+const prefLoad = (k) => { try { return localStorage.getItem(k) || ALL; } catch (_) { return ALL; } };
+const prefSave = (k, v) => { try { localStorage.setItem(k, v); } catch (_) { /* لا شيء */ } };
+state.act = prefLoad("rased_main_act");
+state.place = prefLoad("rased_place");
+
+const actOf = (t) => t.main_activity || "نشاط غير محدد";
+// الأنشطة الرئيسية التي تظهر أولًا في القائمة
+const ACT_FIRST = ["المقاولات", "التشغيل والصيانة والنظافة للمنشآت"];
+const clean = (s) => String(s || "").replace(/\s+/g, " ").trim();
+const regionsOf = (t) => (t.regions || []).map(clean).filter(Boolean);
+const citiesOf = (t) => (t.cities || []).map(clean).filter(Boolean);
+
+function placeMatch(t, v) {
+  if (v === ALL) return true;
+  const [kind, name] = [v.slice(0, 2), v.slice(2)];
+  return kind === "r:" ? regionsOf(t).includes(name) : citiesOf(t).includes(name);
+}
+const actMatch = (t, v) => v === ALL || actOf(t) === v;
+const byCat = (items) => items.filter(t => actMatch(t, state.act) && placeMatch(t, state.place));
+
+function actSelect(items) {
+  // العدّ ضمن المكان المختار، حتى تعكس الأرقام ما سيظهر فعلًا
+  const pool = items.filter(t => placeMatch(t, state.place));
+  const counts = new Map();
+  pool.forEach(t => counts.set(actOf(t), (counts.get(actOf(t)) || 0) + 1));
+  if (state.act !== ALL && !counts.has(state.act)) counts.set(state.act, 0);
+  const rank = (a) => { const i = ACT_FIRST.indexOf(a); return i < 0 ? 99 : i; };
+  const acts = [...counts.entries()].sort((a, b) => rank(a[0]) - rank(b[0]) || b[1] - a[1] || a[0].localeCompare(b[0], "ar"));
+  const opt = (k, label, n) => `<option value="${esc(k)}" ${state.act === k ? "selected" : ""}>${esc(label)} (${n})</option>`;
+  return `<div class="actfilter"><label for="actSel">النشاط الرئيسي</label>
+    <select id="actSel">${opt(ALL, "كل الأنشطة", pool.length)}${acts.map(([a, n]) => opt(a, a, n)).join("")}</select></div>`;
+}
+
+function placeSelect(items) {
+  const pool = items.filter(t => actMatch(t, state.act));
+  const regionCount = new Map(), cityCount = new Map(), cityRegion = new Map();
+  pool.forEach(t => {
+    const rs = regionsOf(t), cs = citiesOf(t);
+    rs.forEach(r => regionCount.set(r, (regionCount.get(r) || 0) + 1));
+    cs.forEach(c => {
+      cityCount.set(c, (cityCount.get(c) || 0) + 1);
+      if (rs.length === 1 && !cityRegion.has(c)) cityRegion.set(c, rs[0]);   // المدينة تُنسب لمنطقتها
+    });
+  });
+  const sel = (v) => state.place === v ? "selected" : "";
+  const home = (r) => /مكة/.test(r) ? 0 : 1;
+  const regions = [...regionCount.entries()].sort((a, b) => home(a[0]) - home(b[0]) || b[1] - a[1]);
+  const groups = regions.map(([r, n]) => {
+    const cities = [...cityCount.entries()].filter(([c]) => cityRegion.get(c) === r).sort((a, b) => b[1] - a[1]);
+    return `<optgroup label="${esc(r)}"><option value="${esc("r:" + r)}" ${sel("r:" + r)}>كل ${esc(r)} (${n})</option>` +
+      cities.map(([c, k]) => `<option value="${esc("c:" + c)}" ${sel("c:" + c)}>${esc(c)} (${k})</option>`).join("") + `</optgroup>`;
+  }).join("");
+  const orphan = [...cityCount.entries()].filter(([c]) => !regionCount.has(cityRegion.get(c) || ""));
+  const orphanGroup = orphan.length ? `<optgroup label="مدن أخرى">${orphan.sort((a, b) => b[1] - a[1])
+    .map(([c, k]) => `<option value="${esc("c:" + c)}" ${sel("c:" + c)}>${esc(c)} (${k})</option>`).join("")}</optgroup>` : "";
+  const missing = state.place !== ALL && !pool.some(t => placeMatch(t, state.place))
+    ? `<option value="${esc(state.place)}" selected>${esc(state.place.slice(2))} (0)</option>` : "";
+  return `<div class="actfilter"><label for="placeSel">مكان المنافسة</label>
+    <select id="placeSel"><option value="${ALL}" ${sel(ALL)}>كل الأماكن (${pool.length})</option>${missing}${groups}${orphanGroup}</select></div>`;
+}
+
+const filtersActive = () => state.act !== ALL || state.place !== ALL;
+const catBar = (items) => `${actSelect(items)}${placeSelect(items)}`;
+function resetFilters() {
+  state.act = state.place = ALL;
+  prefSave("rased_main_act", ALL);
+  prefSave("rased_place", ALL);
+}
+function setFilter(input) {
+  if (input.id === "actSel") { state.act = input.value; prefSave("rased_main_act", state.act); }
+  else if (input.id === "placeSel") { state.place = input.value; prefSave("rased_place", state.place); }
+  else return false;
+  return true;
+}
+
+document.addEventListener("change", (e) => {
+  if (e.target.closest(".report-filters") && setFilter(e.target)) route(true);
+});
+
+/* ------------------------------------------------------------ عداد الوقت المتبقي */
+function tickCountdowns() {
+  const now = Date.now();
+  document.querySelectorAll(".countdown[data-deadline]").forEach((el) => {
+    const end = Date.parse(el.dataset.deadline);
+    if (isNaN(end)) return;
+    let s = Math.floor((end - now) / 1000);
+    if (s <= 0) { el.textContent = "انتهى موعد التقديم"; el.className = "countdown over"; return; }
+    const d = Math.floor(s / 86400); s %= 86400;
+    const h = Math.floor(s / 3600); s %= 3600;
+    const m = Math.floor(s / 60); s %= 60;
+    const p = (x) => String(x).padStart(2, "0");
+    el.innerHTML = `متبقٍ <b>${d}</b> يوم <b>${p(h)}</b>:<b>${p(m)}</b>:<b>${p(s)}</b>`;
+    el.className = "countdown" + (d < 3 ? " urgent" : "");
+    el.title = "أيام ثم ساعات:دقائق:ثوانٍ";
+  });
+}
+setInterval(tickCountdowns, 1000);
+
+/* ------------------------------------------------------------ الشاشات */
+async function viewToday(dayParam) {
+  setTab(dayParam ? null : "today");
+  const r = await api("GET", "/api/report" + (dayParam ? "?d=" + encodeURIComponent(dayParam) : ""));
+  const cls = { full: "ok", partial: "warn", failed: "bad", in_progress: "info" }[r.coverage] || "info";
+  const statusLine = r.coverage === "in_progress"
+    ? `التقرير بعد الجولة الختامية عند ${r.schedule.at(-1)} بتوقيت مكة`
+    : r.coverage_line.replace(/^[^—]+—\s*/, "");
+  const statusTitle = { full: "تغطية كاملة", partial: "تغطية جزئية", failed: "تعذّر الرصد", in_progress: "التقرير قيد الإعداد" }[r.coverage];
+  const fullMode = !!dayParam;
+  const noneMsg = r.coverage === "full" ? "لا توجد منافسات جديدة."
+    : "لم تُرصد منافسات حتى آخر فحص ناجح.";
+  const section = (title, items, empty) => {
+    const filtered = byCat(items);
+    const message = items.length && filtersActive() ? "لا توجد منافسات تطابق الفلاتر الحالية." : empty;
+    return `<h2>${title} (${filtered.length})</h2>${list(filtered, message)}`;
+  };
+  $view.innerHTML = `
+    <header class="page-heading"><div><h1>${fullMode ? "القائمة الكاملة" : "تقرير اليوم"}</h1>
+      <p>${esc(r.date_label)}</p></div>
+      ${fullMode ? '<a class="details-link" href="/today" data-link>تقرير اليوم</a>' : ""}
+    </header>
+    ${scanBanner()}
+    <section class="report-health banner ${cls}" aria-label="حالة الرصد">
+      <div><strong>${esc(statusTitle)}</strong><p>${esc(statusLine)}</p></div>
+      <a href="/status" data-link>سجل الرصد <span aria-hidden="true">←</span></a>
+    </section>
+    <p class="banner info">يعرض هذا التقرير المنافسات التي رُصدت ${fullMode ? "في هذا اليوم" : "اليوم"} فقط.
+      <a href="/all" data-link>كل المنافسات المفتوحة المحفوظة ←</a></p>
+    <div class="stats" aria-label="نتائج الرصد">
+      <div class="stat"><span>فرص جديدة</span><b>${r.counts.new}</b></div>
+      <div class="stat"><span>مرشحة</span><b>${r.counts.candidates}</b></div>
+      <div class="stat"><span>منطقة مكة</span><b>${r.counts.makkah}</b></div>
+    </div>
+    ${r.changes.length ? `<h2>تغييرات في منافسات تتابعها</h2>` + r.changes.map(c => `
+      <div class="banner warn"><a href="/t/${encodeURIComponent(c.ref)}" data-link>${esc(c.name)}</a><br>
+      ${c.field === "deadline" ? "موعد الإغلاق" : "شرط التصنيف"}: ${esc(c.old || "—")} ← ${esc(c.new || "—")}</div>`).join("") : ""}
+    ${r.all.length || filtersActive() ? `<div class="report-filters filter-panel">
+      <div class="filters">${catBar(r.all)}</div>
+      ${filtersActive() ? '<button class="text-btn" id="resetReportFilters" type="button">مسح الفلاتر</button>' : ""}
+    </div>` : ""}
+    ${!r.all.length ? list([], noneMsg) : fullMode ? section("جميع المنافسات", r.all, noneMsg) : `
+    ${section("منافسات قد تناسبك", r.candidates, "لا توجد منافسات مرشحة في هذا التقرير.")}
+    ${section("فرص منطقة مكة", r.makkah, "لا توجد فرص في منطقة مكة في هذا التقرير.")}
+    ${r.other_regions.length ? `<h2>بقية المناطق</h2><div class="card">${r.other_regions.map(([n, c]) => `${esc(n)}: <b>${c}</b>`).join(" · ")}</div>` : ""}
+    ${r.counts.new ? `<a class="details-link" href="/day/${r.date}" data-link>القائمة الكاملة (${r.counts.new}) ←</a>` : ""}`}
+  `;
+  document.getElementById("resetReportFilters")?.addEventListener("click", () => { resetFilters(); route(true); });
+}
+
+const searchKey = (value) => clean(value).toLowerCase().normalize("NFKC")
+  .replace(/[\u064B-\u065F\u0670ـ]/g, "").replace(/[أإآٱ]/g, "ا")
+  .replace(/[٠-٩]/g, d => "٠١٢٣٤٥٦٧٨٩".indexOf(d))
+  .replace(/[۰-۹]/g, d => "۰۱۲۳۴۵۶۷۸۹".indexOf(d));
+
+const listPreferences = new Map();
+const sortTenders = {
+  // الأحدث رصدًا: ما اكتشفه الراصد في آخر جولة أولًا (حتى لو نُشر في اعتماد قبل أيام)
+  found: (a, b) => (b.first_seen_at || "").localeCompare(a.first_seen_at || "")
+    || (b.published_at || "").localeCompare(a.published_at || ""),
+  score: (a, b) => b.score - a.score,
+  deadline: (a, b) => (a.deadline ? Date.parse(a.deadline) : Infinity) - (b.deadline ? Date.parse(b.deadline) : Infinity),
+  recent: (a, b) => (b.published_at || b.first_seen_at || "").localeCompare(a.published_at || a.first_seen_at || ""),
+};
+
+async function viewList(view, title, empty) {
+  setTab(view);
+  const r = await api("GET", "/api/tenders?view=" + view);
+  const prefs = listPreferences.get(view) || { query: "", sort: view === "candidates" ? "score" : view === "applying" ? "deadline" : "recent" };
+  listPreferences.set(view, prefs);
+  $view.innerHTML = `<header class="page-heading"><h1>${esc(title)}</h1></header>${scanBanner()}
+    <section class="filter-panel" aria-label="البحث والفرز">
+      <div class="list-controls">
+        <label class="search-field" for="tenderSearch">بحث في المنافسات
+          <input id="tenderSearch" type="search" placeholder="الاسم أو الجهة أو الرقم المرجعي" value="${esc(prefs.query)}">
+        </label>
+        <div class="filter-tools" id="filterTools">
+          <div class="filters" id="listFilters"></div>
+          <label for="sortTenders">الترتيب
+            <select id="sortTenders">
+              <option value="recent">الأحدث نشرًا</option><option value="found">الأحدث رصدًا</option><option value="deadline">الأقرب إغلاقًا</option><option value="score">الأعلى ملاءمة</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div class="filter-summary">
+        <p id="resultCount" role="status"></p>
+        <button class="text-btn filter-toggle" id="toggleFilters" aria-controls="filterTools" aria-expanded="false" type="button">الفرز والفلاتر</button>
+        <button class="text-btn" id="resetListFilters" type="button">مسح البحث والفلاتر</button>
+      </div>
+    </section>
+    <section id="tenderResults" aria-label="نتائج البحث"></section>`;
+  const input = document.getElementById("tenderSearch");
+  const sort = document.getElementById("sortTenders");
+  const filters = document.getElementById("listFilters");
+  const reset = document.getElementById("resetListFilters");
+  const tools = document.getElementById("filterTools");
+  const toggle = document.getElementById("toggleFilters");
+  const count = document.getElementById("resultCount");
+  const results = document.getElementById("tenderResults");
+  sort.value = prefs.sort;
+  function toggleTools(open) {
+    tools.classList.toggle("expanded", open);
+    toggle.setAttribute("aria-expanded", String(open));
+  }
+  toggleTools(!!prefs.expanded || filtersActive());
+  toggle.addEventListener("click", () => {
+    prefs.expanded = toggle.getAttribute("aria-expanded") !== "true";
+    toggleTools(prefs.expanded);
+  });
+  function renderResults() {
+    const query = searchKey(prefs.query);
+    const filtered = byCat(r.items).filter(t => !query || [t.name, t.agency, t.ref].some(value => searchKey(value).includes(query)));
+    filtered.sort(sortTenders[prefs.sort]);
+    const narrowed = !!query || filtersActive();
+    count.textContent = `${filtered.length} منافسة${narrowed ? " تطابق الاختيارات" : ""}${r.count > r.items.length ? ` · البحث ضمن ${r.items.length} من ${r.count}` : ""}`;
+    reset.hidden = !narrowed;
+    const activeFilters = Number(state.act !== ALL) + Number(state.place !== ALL);
+    toggle.textContent = activeFilters ? `الفرز والفلاتر (${activeFilters})` : "الفرز والفلاتر";
+    results.innerHTML = list(filtered, narrowed && r.items.length ? "لا توجد منافسات تطابق البحث والفلاتر." : empty);
+  }
+  function renderFilters() { filters.innerHTML = catBar(r.items); }
+  input.addEventListener("input", () => { prefs.query = input.value; renderResults(); });
+  sort.addEventListener("change", () => { prefs.sort = sort.value; renderResults(); });
+  filters.addEventListener("change", (e) => {
+    if (!setFilter(e.target)) return;
+    renderFilters();
+    document.getElementById(e.target.id).focus();
+    renderResults();
+  });
+  reset.addEventListener("click", () => {
+    resetFilters();
+    prefs.query = input.value = "";
+    renderFilters();
+    renderResults();
+    input.focus();
+  });
+  renderFilters();
+  renderResults();
+}
+
+async function viewTender(ref) {
+  setTab(null);
+  const t = await api("GET", "/api/tenders/" + encodeURIComponent(ref));
+  let fb = t.feedback;
+  const reasons = t.reasons_catalog;
+  const pos = ["activity_fit", "location_fit", "agency_fit", "scope_fit", "experience", "other"];
+  const neg = ["activity_unfit", "location_unfit", "agency_unfit", "classification_missing", "scope_unfit", "size_unfit", "time_unfit", "other"];
+  const opts = (keys, sel) => `<option value="">— بدون سبب —</option>` + keys.map(k => `<option value="${k}" ${sel === k ? "selected" : ""}>${esc(reasons[k])}</option>`).join("");
+  $view.innerHTML = `
+    ${detailCard(t)}
+    <div class="card tender-reasons">
+      <h2>أسباب الملاءمة</h2>
+      <div class="kv">${t.fit_reasons.map(esc).join("<br>") || "—"}</div>
+      ${t.changes.length ? `<h2>سجل التغييرات</h2>` + t.changes.map(c => `<div class="kv">${c.field === "deadline" ? "موعد الإغلاق" : "التصنيف"}: ${esc(c.old)} ← ${esc(c.new)} <span class="muted">(رُصد ${esc(c.detected_label)})</span></div>`).join("") : ""}
+    </div>
+    <div class="card" id="rate" tabindex="-1" style="scroll-margin-top: 90px">
+      <h2 style="margin-top:4px">قرارك</h2>
+      <div class="decisions" role="group" aria-label="القرار">
+        ${Object.entries(t.decisions_catalog).map(([k, v]) => `<button type="button" data-d="${k}" aria-pressed="${fb?.decision === k}">${esc(v)}</button>`).join("")}
+      </div>
+      <label for="reason">السبب (اختياري)</label>
+      <select id="reason"></select>
+      <label for="note">ملاحظة (اختياري)</label>
+      <textarea id="note" maxlength="500">${esc(fb ? fb.note || "" : "")}</textarea>
+      <div class="row" style="margin-top:12px">
+        <button class="btn" id="confirm" disabled>تأكيد القرار</button>
+        <button class="btn danger" id="clear" style="flex:.6" ${fb ? "" : "hidden"}>إلغاء القرار</button>
+      </div>
+      <div class="saved" id="saved">${fb ? `محفوظ: ${esc(t.decisions_catalog[fb.decision])} — ${esc(fb.updated_label)}` : "لم يُسجَّل قرار بعد. فتح البطاقة لا يسجل تقييمًا."}</div>
+    </div>`;
+  const cardDecision = $view.querySelector("[data-card-decision]");
+  const rate = document.getElementById("rate");
+  document.getElementById("rateLink").addEventListener("click", (e) => {
+    e.preventDefault();
+    rate.focus({ preventScroll: true });
+    rate.scrollIntoView({ block: "start" });
+  });
+  let chosen = fb ? fb.decision : null;
+  const sel = document.getElementById("reason");
+  const fill = () => { sel.innerHTML = opts(chosen === "not_fit" ? neg : pos, fb && fb.decision === chosen ? fb.reason : ""); };
+  fill();
+  const btn = document.getElementById("confirm");
+  const dirty = () => setSaving(false);
+  document.querySelectorAll(".decisions button").forEach(b => b.addEventListener("click", () => {
+    chosen = b.dataset.d;
+    document.querySelectorAll(".decisions button").forEach(x => x.setAttribute("aria-pressed", String(x === b)));
+    fill(); dirty();
+  }));
+  sel.addEventListener("change", dirty);
+  const note = document.getElementById("note");
+  note.addEventListener("input", dirty);
+  const clr = document.getElementById("clear");
+  const controls = [...rate.querySelectorAll("button, select, textarea")];
+  function setSaving(saving) {
+    controls.forEach(el => { el.disabled = saving; });
+    if (!saving) btn.disabled = !chosen || (fb?.decision === chosen
+      && (fb.reason || "") === sel.value && (fb.note || "") === note.value.trim());
+  }
+  btn.addEventListener("click", async () => {
+    setSaving(true);
+    try {
+      const r = await api("POST", `/api/tenders/${encodeURIComponent(ref)}/feedback`,
+        { decision: chosen, reason: sel.value || null, note: note.value.trim() || null });
+      fb = { decision: r.decision, reason: sel.value || null, note: note.value.trim() || null };
+      cardDecision.querySelector(".tag").textContent = t.decisions_catalog[r.decision];
+      cardDecision.hidden = false;
+      clr.hidden = false;
+      rate.querySelector("#saved").textContent = `تم الحفظ على الخادم: ${t.decisions_catalog[r.decision]} — ${r.saved_label}`;
+      toast("تم حفظ قرارك وسيُستعمل في الجولات التالية");
+    } catch (e) {
+      if (e instanceof AuthError) return renderLogin();
+      toast("تعذر الحفظ: " + e.message);
+    } finally {
+      setSaving(false);
+    }
+  });
+  clr.addEventListener("click", async () => {
+    if (!confirm("إلغاء القرار المحفوظ لهذه المنافسة؟")) return;
+    setSaving(true);
+    try {
+      await api("DELETE", `/api/tenders/${encodeURIComponent(ref)}/feedback`);
+      fb = null;
+      chosen = null;
+      note.value = "";
+      fill();
+      rate.querySelectorAll(".decisions button").forEach(b => b.setAttribute("aria-pressed", "false"));
+      cardDecision.hidden = true;
+      clr.hidden = true;
+      rate.querySelector("#saved").textContent = "لم يُسجَّل قرار بعد.";
+      toast("أُلغي القرار");
+    } catch (e) {
+      if (e instanceof AuthError) return renderLogin();
+      toast("تعذر إلغاء القرار: " + e.message);
+    } finally {
+      setSaving(false);
+    }
+  });
+}
+
+/* ------------------------------------------------------------ الإعدادات */
+function deviceHelp() {
+  const ua = navigator.userAgent;
+  const ios = /iPhone|iPad|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const standalone = window.matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  if (ios && !standalone) return `<div class="banner warn">على iPhone/iPad لا تعمل الإشعارات من Safari مباشرة:</div>
+    <ol class="steps"><li>افتح هذا الرابط في <b>Safari</b>.</li><li>زر المشاركة ⬆︎ ثم <b>«إضافة إلى الشاشة الرئيسية»</b>.</li>
+    <li>افتح «راصد اعتماد» من أيقونته على الشاشة الرئيسية وسجّل الدخول.</li><li>عد إلى الإعدادات واضغط «تفعيل إشعارات الجوال» ثم «سماح».</li></ol>
+    <p class="muted">يتطلب iOS 16.4 أو أحدث.</p>`;
+  if (ios) return `<p class="muted">التطبيق مثبت على الشاشة الرئيسية — يمكنك التفعيل الآن (iOS 16.4+).</p>`;
+  if (/Android/.test(ua)) return `<ol class="steps"><li>في Chrome: القائمة ⋮ ثم <b>«تثبيت التطبيق»</b> أو «إضافة إلى الشاشة الرئيسية».</li>
+    <li>اضغط «تفعيل إشعارات الجوال» ثم «سماح».</li><li>إن لم تصل: الإعدادات ← التطبيقات ← Chrome ← الإشعارات، وأوقف «توفير البطارية» لـ Chrome.</li></ol>`;
+  return `<p class="muted">على الحاسوب: اضغط «تفعيل إشعارات الجوال» ثم «سماح» في المتصفح.</p>`;
+}
+
+function b64ToBytes(b64) {
+  const pad = "=".repeat((4 - (b64.length % 4)) % 4);
+  const raw = atob((b64 + pad).replace(/-/g, "+").replace(/_/g, "/"));
+  return Uint8Array.from([...raw].map(c => c.charCodeAt(0)));
+}
+
+async function enablePush() {
+  if (!("serviceWorker" in navigator) || !("PushManager" in window)) throw new Error("هذا المتصفح لا يدعم Web Push (على iOS ثبّت التطبيق أولًا)");
+  if (!state.me.vapid_public) throw new Error("مفاتيح VAPID غير مولدة على الخادم");
+  const perm = await Notification.requestPermission();
+  if (perm !== "granted") throw new Error("لم يُمنح إذن الإشعارات");
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(state.me.vapid_public) });
+  const j = sub.toJSON();
+  await api("POST", "/api/push/subscribe", { endpoint: j.endpoint, keys: j.keys, ua: navigator.userAgent });
+}
+
+const DAYS = ["الاثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت", "الأحد"];
+
+async function viewSettings() {
+  setTab("settings");
+  const r = await api("GET", "/api/settings");
+  const s = r.settings;
+  const lines = (a) => esc((a || []).join("\n"));
+  $view.innerHTML = `
+  <header class="page-heading"><h1>الإعدادات</h1></header>
+  <div class="settings-links" aria-label="أقسام الإعدادات">
+    <a href="#emailSettings">البريد</a><a href="#channelSettings">الإشعارات</a>
+    <a href="#scheduleSettings">الجدولة</a><a href="#fitSettings">الملاءمة</a>
+  </div>
+  <form id="sf" class="settings-form">
+  <fieldset id="emailSettings"><legend>البريد الإلكتروني (القناة الأساسية)</legend>
+    <label for="email_to">عنوان المستلم</label>
+    <input id="email_to" type="email" value="${esc(s.email_to)}" placeholder="name@example.com" class="ltr">
+    <label for="email_transport">وسيلة الإرسال</label>
+    <select id="email_transport">
+      <option value="gmail_api" ${s.email_transport === "gmail_api" ? "selected" : ""}>Gmail ${r.transport_ready.gmail_api ? "✔" : "⏳"}</option>
+      <option value="smtp" ${s.email_transport === "smtp" ? "selected" : ""}>SMTP ${r.transport_ready.smtp ? "✔" : "⏳"}</option>
+    </select>
+    <p class="muted">Gmail بصلاحية الإرسال فقط: ${r.transport_ready.gmail_api ? "مفوّض ✔" : "ينتظر التفويض (انظر دليل التسليم)"} · SMTP: ${r.transport_ready.smtp ? "مُعد ✔" : "غير مُعد"}</p>
+    ${r.gmail_sender && r.gmail_sender !== "—" ? `<p class="muted">المرسل: ${esc(r.gmail_sender)}</p>` : ""}
+    <div class="channel-actions"><span class="tag" id="emailReady"></span>
+      <button class="btn outline" type="button" id="testReport">إرسال تقرير تجريبي</button></div>
+  </fieldset>
+
+  <fieldset id="channelSettings"><legend>قنوات الإشعار</legend>
+    <label class="check"><input type="radio" name="mode" value="email" ${s.channel_mode === "email" ? "checked" : ""}> البريد فقط</label>
+    <label class="check"><input type="radio" name="mode" value="email_push" ${s.channel_mode === "email_push" ? "checked" : ""}> البريد مع إشعارات الجوال (Web Push)</label>
+    <div id="pushBox">
+      ${deviceHelp()}
+      <p><span class="tag ${r.vapid_ready && r.push_devices ? "" : "pending"}">${!r.vapid_ready ? "الإشعارات غير مهيأة" : r.push_devices ? "الأجهزة المشتركة: " + r.push_devices : "لا يوجد جهاز مشترك"}</span></p>
+      <div class="row"><button class="btn" type="button" id="enablePush">تفعيل إشعارات الجوال</button>
+      <button class="btn outline" type="button" id="testPush">اختبار الإشعارات</button></div>
+    </div>
+    <label class="check"><input type="checkbox" id="ntfy_enabled" ${s.ntfy_enabled ? "checked" : ""}> بديل خفيف: ntfy (اختياري، دون Web Push)</label>
+    <div class="row"><input id="ntfy_topic" type="text" class="ltr" placeholder="اسم موضوع سري مثل rased-8f3k2q" value="${esc(s.ntfy_topic)}">
+      <button class="btn ghost" type="button" id="testNtfy" style="flex:.5">اختبار</button></div>
+    <p class="muted"><span class="tag" id="ntfyReady"></span></p>
+    <p class="muted">ثبّت تطبيق ntfy واشترك بالموضوع نفسه. اختر اسمًا يصعب تخمينه.</p>
+    <label class="check"><input type="checkbox" id="telegram_enabled" ${s.telegram_enabled ? "checked" : ""}> Telegram (اختياري بالكامل — يتطلب telegram.json على الخادم)</label>
+  </fieldset>
+
+  <fieldset id="scheduleSettings"><legend>مواعيد الفحص (توقيت مكة المكرمة)</legend>
+    <div class="times" id="times">${s.schedule_times.map(t => `<input type="text" inputmode="numeric" aria-label="موعد الفحص" value="${esc(t)}" pattern="[0-2][0-9]:[0-5][0-9]">`).join("")}
+      <button class="btn ghost" type="button" id="addTime" style="width:auto">＋</button></div>
+    <p class="muted">آخر موعد هو الجولة الختامية ويُرسل بعدها التقرير اليومي. امسح خانة لحذف موعدها.</p>
+    <div class="times">${DAYS.map((d, i) => `<label class="check" style="margin:2px 8px 2px 0"><input type="checkbox" data-day="${i}" ${s.schedule_days.includes(i) ? "checked" : ""}>${d}</label>`).join("")}</div>
+  </fieldset>
+
+  <fieldset id="alertSettings"><legend>قواعد التنبيه بعد الجولات</legend>
+    <label class="check"><input type="checkbox" id="alerts_enabled" ${s.alerts_enabled ? "checked" : ""}> تنبيه مختصر عند فرصة جديدة عالية الملاءمة</label>
+    <label for="alert_min_score">حد «عالية الملاءمة» (0–100)</label><input id="alert_min_score" type="number" min="0" max="100" value="${s.alert_min_score}">
+    <label class="check"><input type="checkbox" id="alert_on_followed_changes" ${s.alert_on_followed_changes ? "checked" : ""}> تنبيه عند تغير شرط التصنيف أو موعد إغلاق منافسة أتابعها</label>
+    <label class="check"><input type="checkbox" id="alert_after_final_round" ${s.alert_after_final_round ? "checked" : ""}> التنبيه أيضًا بعد الجولة الختامية (يتبعها التقرير عادة)</label>
+    <label class="check"><input type="checkbox" id="alert_email_when_no_push" ${s.alert_email_when_no_push ? "checked" : ""}> في وضع «البريد فقط» أرسل التنبيه المختصر بالبريد</label>
+  </fieldset>
+
+  <fieldset id="fitSettings"><legend>الملاءمة وتصنيف المقاولين</legend>
+    <label for="my_classifications">مجالات التصنيف التي تحملها (سطر لكل مجال)</label>
+    <textarea id="my_classifications" placeholder="قطاع التشييد والبناء">${lines(s.my_classifications)}</textarea>
+    <p class="muted">المنافسة التي تشترط تصنيفًا غير مدرج هنا لا تُرشَّح أبدًا، مهما كانت درجتها.</p>
+    <label for="candidate_min_score">حد الترشيح (0–100)</label><input id="candidate_min_score" type="number" min="0" max="100" value="${s.candidate_min_score}">
+    <label for="preferred_activities">الأنشطة المفضلة</label><textarea id="preferred_activities">${lines(s.preferred_activities)}</textarea>
+    <label for="preferred_cities">المدن المفضلة</label><textarea id="preferred_cities">${lines(s.preferred_cities)}</textarea>
+    <label for="preferred_keywords">كلمات مفتاحية</label><textarea id="preferred_keywords">${lines(s.preferred_keywords)}</textarea>
+    <label for="excluded_keywords">كلمات مستبعدة</label><textarea id="excluded_keywords">${lines(s.excluded_keywords)}</textarea>
+  </fieldset>
+  <div class="settings-save">
+    <span id="settingsState" role="status">الإعدادات محفوظة</span>
+    <button class="btn" type="submit" id="saveSettings" disabled>حفظ الإعدادات</button>
+  </div>
+  </form>
+  <div style="margin:14px 0" class="row"><a class="btn ghost" href="/status" data-link>حالة الرصد</a>
+    ${state.me && state.me.auth === false ? "" : `<button class="btn ghost" id="logout">تسجيل الخروج</button>`}</div>`;
+
+  $view.querySelectorAll(".settings-links a").forEach(link => link.addEventListener("click", e => {
+    e.preventDefault();
+    const section = document.getElementById(link.hash.slice(1));
+    section.tabIndex = -1;
+    section.focus({ preventScroll: true });
+    section.scrollIntoView({ block: "start" });
+  }));
+  const form = document.getElementById("sf");
+  const saveButton = document.getElementById("saveSettings");
+  const saveState = document.getElementById("settingsState");
+  const pushBox = document.getElementById("pushBox");
+  const email = document.getElementById("email_to");
+  const transport = document.getElementById("email_transport");
+  const topic = document.getElementById("ntfy_topic");
+  const ntfyEnabled = document.getElementById("ntfy_enabled");
+  const fields = () => [...form.querySelectorAll("input, textarea, select")]
+    .map(el => el.type === "radio" || el.type === "checkbox" ? el.checked : el.value);
+  let savedFields = JSON.stringify(fields());
+  let saving = false;
+  function syncSettingsState() {
+    const dirty = savedFields !== JSON.stringify(fields());
+    saveButton.disabled = saving || !dirty;
+    saveState.textContent = saving ? "جارٍ الحفظ…" : dirty ? "توجد تغييرات غير محفوظة" : "الإعدادات محفوظة";
+    const mailReady = r.transport_ready[transport.value] && email.value.trim() && email.validity.valid;
+    const ntfyReady = ntfyEnabled.checked && !!topic.value.trim();
+    const emailBadge = document.getElementById("emailReady");
+    emailBadge.textContent = mailReady ? "جاهز للاختبار" : "الإرسال غير مهيأ";
+    emailBadge.classList.toggle("pending", !mailReady);
+    document.getElementById("testReport").disabled = !mailReady;
+    const ntfyBadge = document.getElementById("ntfyReady");
+    ntfyBadge.textContent = ntfyReady ? "جاهز للاختبار" : "غير مهيأ";
+    ntfyBadge.classList.toggle("pending", !ntfyReady);
+    document.getElementById("testNtfy").disabled = !ntfyReady;
+  }
+  form.addEventListener("input", syncSettingsState);
+  form.addEventListener("change", syncSettingsState);
+  syncSettingsState();
+  const syncMode = () => { pushBox.style.display = document.querySelector("input[name=mode]:checked").value === "email_push" ? "" : "none"; };
+  document.querySelectorAll("input[name=mode]").forEach(x => x.addEventListener("change", syncMode)); syncMode();
+  document.getElementById("addTime").addEventListener("click", (e) => {
+    const i = document.createElement("input"); i.type = "text"; i.value = "20:00"; i.inputMode = "numeric";
+    i.setAttribute("aria-label", "موعد إضافي");
+    e.target.before(i);
+    syncSettingsState();
+    i.focus();
+  });
+  const run = (id, fn) => document.getElementById(id)?.addEventListener("click", async (e) => {
+    e.target.disabled = true;
+    try { await fn(); } catch (err) { if (err instanceof AuthError) return renderLogin(); toast(err.message, 6000); }
+    e.target.disabled = false;
+    if (form.isConnected) syncSettingsState();
+  });
+  run("enablePush", async () => { await enablePush(); toast("تم تفعيل الإشعارات على هذا الجهاز"); });
+  run("testPush", async () => { await save(true); const j = await api("POST", "/api/push/test"); toast(`أُرسل إلى ${j.sent} جهاز — اضغطه ليفتح البطاقة ${j.ref || ""}`, 6000); });
+  run("testNtfy", async () => { await save(true); const j = await api("POST", "/api/ntfy/test"); toast("أُرسل إلى ntfy — يفتح: " + j.opens, 6000); });
+  run("testReport", async () => { await save(true); const j = await api("POST", "/api/report/test"); toast("أُرسل التقرير التجريبي إلى " + j.to, 6000); });
+  run("logout", async () => { await api("POST", "/api/logout"); state.me = null; renderLogin(); });
+
+  async function save(silent) {
+    const L = (id) => document.getElementById(id).value.split("\n").map(x => x.trim()).filter(Boolean);
+    const patch = {
+      email_to: document.getElementById("email_to").value.trim(),
+      email_transport: document.getElementById("email_transport").value,
+      channel_mode: document.querySelector("input[name=mode]:checked").value,
+      ntfy_enabled: document.getElementById("ntfy_enabled").checked,
+      ntfy_topic: document.getElementById("ntfy_topic").value.trim(),
+      telegram_enabled: document.getElementById("telegram_enabled").checked,
+      schedule_times: [...document.querySelectorAll("#times input")].map(i => i.value.trim()).filter(Boolean),
+      schedule_days: [...document.querySelectorAll("[data-day]")].filter(i => i.checked).map(i => +i.dataset.day),
+      alerts_enabled: document.getElementById("alerts_enabled").checked,
+      alert_min_score: +document.getElementById("alert_min_score").value,
+      alert_on_followed_changes: document.getElementById("alert_on_followed_changes").checked,
+      alert_after_final_round: document.getElementById("alert_after_final_round").checked,
+      alert_email_when_no_push: document.getElementById("alert_email_when_no_push").checked,
+      my_classifications: L("my_classifications"), candidate_min_score: +document.getElementById("candidate_min_score").value,
+      preferred_activities: L("preferred_activities"), preferred_cities: L("preferred_cities"),
+      preferred_keywords: L("preferred_keywords"), excluded_keywords: L("excluded_keywords"),
+    };
+    if (saving) throw new Error("جارٍ حفظ الإعدادات");
+    const snapshot = JSON.stringify(fields());
+    if (silent && snapshot !== savedFields) throw new Error("احفظ تغييرات الإعدادات قبل الاختبار");
+    if (silent) return;
+    saving = true;
+    syncSettingsState();
+    try {
+      await api("PUT", "/api/settings", patch);
+      savedFields = snapshot;
+      toast("حُفظت الإعدادات وتسري من الدورة التالية");
+    } finally {
+      saving = false;
+      if (form.isConnected) syncSettingsState();
+    }
+  }
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try { await save(false); } catch (err) { if (err instanceof AuthError) return renderLogin(); toast(err.message, 6000); }
+  });
+}
+
+async function viewStatus() {
+  setTab("status");
+  const r = await api("GET", "/api/status");
+  $view.innerHTML = `
+    <header class="page-heading"><h1>حالة الرصد</h1></header>
+    <div class="banner ${r.last_success ? "ok" : "warn"}">آخر رصد ناجح: ${esc(r.last_success_label)}</div>
+    <p class="muted">نبض العامل: ${esc(r.worker_heartbeat || "—")}</p>
+    <button class="btn outline" id="runNow">${r.manual_requested ? "جولة فورية مطلوبة…" : "تنفيذ جولة الآن"}</button>
+    <h2>آخر الجولات</h2>
+    <div class="card" style="overflow-x:auto"><table><tr><th>الموعد</th><th>الحالة</th><th>جديدة</th><th>ملاحظة</th></tr>
+    ${r.runs.map(x => `<tr><td>${esc(x.slot_date)} ${esc(x.slot_time || "يدوية")}${x.attempt > 1 ? " (محاولة " + x.attempt + ")" : ""}</td>
+      <td><span class="tag ${x.status === "failed" ? "failed" : ""}">${({ ok: "ناجحة", partial: "جزئية", failed: "متعذرة", running: "جارية" })[x.status] || "غير معروفة"}</span></td>
+      <td>${x.new_count ?? ""}</td><td class="muted">${esc((x.error || "").slice(0, 120))}</td></tr>`).join("")}</table></div>
+    <h2>آخر التقارير</h2>
+    <div class="card" style="overflow-x:auto"><table><tr><th>التاريخ</th><th>التغطية</th><th>جديدة/مرشحة</th><th>الإرسال</th></tr>
+    ${r.reports.map(x => `<tr><td>${esc(x.report_date)}${x.kind === "test" ? " (تجريبي)" : ""}</td><td>${{ full: "كاملة", partial: "جزئية", failed: "تعذر الرصد" }[x.coverage] || x.coverage}</td>
+      <td>${x.new_count}/${x.cand_count}</td><td class="muted">${x.sent_at ? "✔ " + esc(x.channels) : "✘ " + esc((x.error || "").slice(0, 100))}</td></tr>`).join("")}</table></div>`;
+  document.getElementById("runNow").addEventListener("click", (e) => { e.target.disabled = true; startScan(); });
+}
+
+/* ------------------------------------------------------------ التوجيه */
+function setTab(name) {
+  document.querySelectorAll("#tabs a[data-tab]").forEach(a => {
+    const active = a.dataset.tab === name;
+    a.classList.toggle("active", active);
+    if (active) a.setAttribute("aria-current", "page");
+    else a.removeAttribute("aria-current");
+  });
+}
+
+async function route(keepScroll) {
+  const p = decodeURIComponent(location.pathname);
+  const y = window.scrollY;
+  try {
+    if (!state.me) await loadMe();
+    $view.dataset.screen = p.split("/")[1] || "today";
+    let m;
+    if (p === "/login") { history.replaceState(null, "", "/"); return route(); }
+    // الصفحة الرئيسية: كل المنافسات المفتوحة المحفوظة (لا تتصفّر مع بداية يوم جديد)
+    if (p === "/" || p === "/all") await viewList("all", "كل المنافسات المفتوحة", "لا توجد منافسات مفتوحة محفوظة بعد — اضغط «رصد الآن».");
+    else if (p === "/today") await viewToday();
+    else if (p === "/makkah") await viewList("makkah", "فرص منطقة مكة المكرمة", "لا توجد فرص مفتوحة في منطقة مكة حاليًا.");
+    else if (p === "/candidates") await viewList("candidates", "الفرص المرشحة", "لا توجد فرص مرشحة مفتوحة.");
+    else if (p === "/applying") await viewList("applying", "سأتقدم لها", "لم تحدد بعد منافسات تنوي التقدم لها.");
+    else if (p === "/settings") await viewSettings();
+    else if (p === "/status") await viewStatus();
+    else if ((m = p.match(/^\/t\/(.+)$/))) await viewTender(m[1]);
+    else if ((m = p.match(/^\/day\/(\d{4}-\d{2}-\d{2})$/))) await viewToday(m[1]);
+    else $view.innerHTML = `<div class="empty">الصفحة غير موجودة</div>`;
+    tickCountdowns();
+    window.scrollTo(0, keepScroll === true ? y : 0);
+  } catch (e) {
+    if (e instanceof AuthError) return renderLogin();
+    $view.innerHTML = `<div class="empty">تعذر التحميل: ${esc(e.message)}</div>`;
+  }
+}
+
+document.addEventListener("click", (e) => {
+  const a = e.target.closest("a[data-link]");
+  if (!a || e.metaKey || e.ctrlKey) return;
+  e.preventDefault();
+  if (a.getAttribute("href") !== location.pathname) history.pushState(null, "", a.getAttribute("href"));
+  route();
+});
+window.addEventListener("popstate", route);
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js", { scope: "/" });
+  // فتح بطاقة من إشعار والتطبيق مفتوح مسبقًا
+  navigator.serviceWorker.addEventListener("message", (e) => {
+    if (e.data && e.data.type === "navigate") { history.pushState(null, "", e.data.url); route(); }
+  });
+}
+route();

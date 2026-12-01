@@ -1,0 +1,41 @@
+﻿<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f5132">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="راصد اعتماد">
+<title>راصد اعتماد</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/icon-180.png">
+<link rel="stylesheet" href="/static/app.css?v=14">
+</head>
+<body>
+<header class="top">
+  <a href="/" class="brand" data-link><img src="/static/icon.svg" width="30" height="30" alt="">راصد اعتماد</a>
+  <a href="/status" id="lastok" class="lastok" data-link hidden></a>
+  <button type="button" id="scanBtn" class="scan-btn" hidden>
+    <span class="scan-ico" aria-hidden="true">⟳</span><span id="scanLabel">رصد الآن</span>
+  </button>
+  <a href="/settings" class="icon-btn" data-link aria-label="الإعدادات">⚙</a>
+  <span id="scanProgress" class="scan-progress" role="status" hidden></span>
+</header>
+<main id="view"><div class="loading" role="status">جارٍ التحميل…</div></main>
+<nav class="tabs" id="tabs" aria-label="التنقل الرئيسي" hidden>
+  <a href="/" class="nav-brand" data-link><img src="/static/icon.svg" width="38" height="38" alt="">راصد اعتماد</a>
+  <a href="/all" data-link data-tab="all"><span class="nav-icon list-icon" aria-hidden="true"></span>كل المنافسات</a>
+  <a href="/today" data-link data-tab="today"><span class="nav-icon report-icon" aria-hidden="true"></span>تقرير اليوم</a>
+  <a href="/makkah" data-link data-tab="makkah"><span class="nav-icon place-icon" aria-hidden="true"></span>فرص مكة</a>
+  <a href="/candidates" data-link data-tab="candidates"><span class="nav-icon star-icon" aria-hidden="true"></span>المرشحة</a>
+  <a href="/applying" data-link data-tab="applying"><span class="nav-icon check-icon" aria-hidden="true"></span>سأتقدم لها</a>
+  <a href="/status" class="nav-desktop" data-link data-tab="status"><span class="nav-icon pulse-icon" aria-hidden="true"></span>حالة الرصد</a>
+  <a href="/settings" class="nav-desktop" data-link data-tab="settings"><span class="nav-icon settings-icon" aria-hidden="true">⚙</span>الإعدادات</a>
+</nav>
+<div id="toast" class="toast" role="status"></div>
+<script src="/static/app.js?v=14" defer></script>
+</body>
+</html>
