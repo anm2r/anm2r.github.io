@@ -16,6 +16,8 @@ $env:RASED_DATA_DIR    = Join-Path $home_ 'data'
 $env:RASED_SECRETS_DIR = Join-Path $home_ 'secrets'
 # تشغيل محلي على هذا الجهاز فقط (127.0.0.1): بلا كلمة مرور
 $env:RASED_AUTH = 'off'
+# مزامنة «سأتقدم لها» مع أسرار مستودع GitHub (تنبيهات الجوال عبر ntfy) — تتطلب gh مسجّل الدخول
+$env:RASED_GITHUB_REPO = 'anm2r/anm2r.github.io'
 
 function Test-RasedRunning([string]$sub) {
     $procs = Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue

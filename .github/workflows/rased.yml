@@ -28,12 +28,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: استعادة قاعدة البيانات من فرع state
+      - name: استعادة قاعدة البيانات (مشفّرة) من فرع state
+        env:
+          RASED_DB_KEY: ${{ secrets.RASED_DB_KEY }}
         run: |
+          [ -n "$RASED_DB_KEY" ] || { echo "::error::السرّ RASED_DB_KEY غير موجود"; exit 1; }
           mkdir -p state
           if git ls-remote --exit-code origin refs/heads/state >/dev/null; then
             git fetch --depth 1 origin state
-            git show FETCH_HEAD:rased.db > state/rased.db
+            if git cat-file -e FETCH_HEAD:rased.db.enc 2>/dev/null; then
+              git show FETCH_HEAD:rased.db.enc > "$RUNNER_TEMP/rased.db.enc"
+              openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:RASED_DB_KEY \
+                -in "$RUNNER_TEMP/rased.db.enc" -out state/rased.db
+            else
+              git show FETCH_HEAD:rased.db > state/rased.db      # قاعدة قديمة غير مشفّرة (مرة واحدة)
+            fi
             ls -la state
           else
             echo "لا قاعدة سابقة — أول تشغيل"
@@ -57,18 +66,26 @@ jobs:
           RASED_SECRETS_DIR: ${{ runner.temp }}/secrets
           RASED_PUBLIC_URL: https://${{ github.repository_owner }}.github.io
           RASED_SETTINGS_JSON: ${{ secrets.RASED_SETTINGS_JSON }}
+          RASED_FOLLOWED: ${{ secrets.RASED_FOLLOWED }}     # «سأتقدم لها» من جهازك
           RASED_LOG: INFO
         run: |
           python -m rased ci --site site --backlog-minutes 12 ${{ github.event_name == 'workflow_dispatch' && '--manual' || '' }}
 
-      - name: حفظ قاعدة البيانات في فرع state
+      - name: حفظ قاعدة البيانات مشفّرة في فرع state
         if: always()
+        env:
+          RASED_DB_KEY: ${{ secrets.RASED_DB_KEY }}
         run: |
           [ -f state/rased.db ] || { echo "لا قاعدة لحفظها"; exit 0; }
-          cd state
-          rm -f rased.db-wal rased.db-shm
+          [ -n "$RASED_DB_KEY" ] || { echo "::error::لن تُرفع القاعدة دون تشفير"; exit 1; }
+          # دمج سجل الكتابة (WAL) في الملف حتى لو توقفت الجولة في منتصفها
+          python -c "import sqlite3; c=sqlite3.connect('state/rased.db'); c.execute('PRAGMA wal_checkpoint(TRUNCATE)'); c.close()"
+          mkdir -p "$RUNNER_TEMP/out" && cd "$RUNNER_TEMP/out"
+          openssl enc -aes-256-cbc -salt -pbkdf2 -iter 200000 -pass env:RASED_DB_KEY \
+            -in "$GITHUB_WORKSPACE/state/rased.db" -out rased.db.enc
+          printf '%s\n' "قاعدة بيانات راصد اعتماد مشفّرة (AES-256). المفتاح في أسرار المستودع فقط." > README.txt
           git init -q -b state
-          git add rased.db
+          git add rased.db.enc README.txt
           git -c user.name="rased-bot" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -qm "state $(date -u +%FT%TZ)"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" state

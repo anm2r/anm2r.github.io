@@ -175,9 +175,11 @@ def class_gate(t: dict, my_classes: list[str]) -> tuple[str, str]:
         return "unknown", "التصنيف: لم يُقرأ بعد — تحقق قبل التقديم"
     if not req:
         return "not_required", "تصنيف المقاولين: غير مطلوب"
+    # العبارة المعروضة لا تقارن بتصنيفاتك (حتى لا تُستنتج من الصفحة العامة)؛ المقارنة داخلية للترشيح فقط
+    label = f"تصنيف المقاولين مطلوب: {val}"
     if any(contains(val, c) or contains(c, val) for c in my_classes if c):
-        return "ok", f"تصنيف المقاولين مطلوب: {val} — متوفر لديك"
-    return "blocked", f"تصنيف المقاولين مطلوب: {val} — غير متوفر لديك"
+        return "ok", label
+    return "blocked", label
 
 
 def evaluate(t: dict, s: dict, model: Model | None = None, ref_time=None) -> Fit:
@@ -217,6 +219,9 @@ def evaluate(t: dict, s: dict, model: Model | None = None, ref_time=None) -> Fit
         score -= 5
     score_i = int(max(0, min(100, round(score))))
     candidate = status != "blocked" and score_i >= s["candidate_min_score"] and (dl is None or dl >= 0)
-    if status == "blocked":
-        reasons.insert(0, "مستبعدة من الترشيح لاشتراط تصنيف غير متوفر")
     return Fit(score_i, candidate, status, label, reasons)
+
+
+def display_class_status(status: str) -> str:
+    """حالة التصنيف للعرض: «مطلوب» واحدة سواء كان متوفرًا لديك أم لا (لا يُكشف ما تحمله)."""
+    return "required" if status in ("ok", "blocked") else status

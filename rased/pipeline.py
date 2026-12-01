@@ -30,15 +30,55 @@ def _fmt_change(c: dict) -> str:
     return f"تغيّر شرط التصنيف: {c['old'] or '—'} ← {c['new'] or '—'}"
 
 
+def _reminder_stage(days: int | None) -> tuple[str, str] | None:
+    """مرحلة التذكير: بعد 3 أيام أو أقل، ثم غدًا، ثم اليوم — كلٌّ مرة واحدة."""
+    if days is None or days < 0:
+        return None
+    if days == 0:
+        return "d0", "يُغلق التقديم اليوم"
+    if days == 1:
+        return "d1", "يُغلق التقديم غدًا"
+    if days <= 3:
+        return "d3", f"يُغلق التقديم خلال {days} أيام"
+    return None
+
+
+def deadline_reminders(con: sqlite3.Connection, s: dict, notifier, public_url: str, run_id) -> list[dict]:
+    """تذكير بالمنافسات التي «سأتقدم لها» قبل إغلاقها."""
+    from .rounds import applying_refs
+    refs = applying_refs(con)
+    if not refs:
+        return []
+    sent, now = [], timeutil.now()
+    q = ",".join("?" * len(refs))
+    for t in con.execute(f"SELECT * FROM tenders WHERE ref IN ({q})", tuple(refs)).fetchall():
+        dl = timeutil.from_iso(t["deadline"])
+        if not dl or dl < now:
+            continue
+        stage = _reminder_stage(timeutil.days_left(dl, now))
+        fp = f"reminder:{stage[0]}:{t['deadline']}" if stage else ""   # تمديد الموعد يعيد التذكيرات
+        if not stage or _alerted(con, t["ref"], fp):
+            continue
+        ch = notifier.short_alert(s, f"تذكير — {stage[1]}: {t['name'][:70]}",
+                                  f"{t['agency']}\nآخر موعد: {timeutil.deadline_label(dl, now)}",
+                                  f"{public_url}/t/{t['ref']}", f"r-{t['ref']}")
+        if ch:
+            con.execute("INSERT INTO alerts(ref,kind,fingerprint,sent_at,channels,run_id) VALUES(?,?,?,?,?,?)",
+                        (t["ref"], "reminder", fp, timeutil.iso(now), ",".join(ch), run_id))
+            sent.append({"ref": t["ref"], "kind": "reminder", "channels": ch})
+    return sent
+
+
 def after_round(con: sqlite3.Connection, s: dict, res: RoundResult, notifier, public_url: str,
                 is_final: bool) -> list[dict]:
     """تنبيهات ما بعد الجولة. تعيد قائمة التنبيهات المرسلة."""
     if not res.ok or not s["alerts_enabled"]:
         return []
+    # تذكيرات «سأتقدم لها» قبل الإغلاق تُرسل في أي جولة (حتى الختامية)
+    sent = deadline_reminders(con, s, notifier, public_url, res.run_id)
     if is_final and not s["alert_after_final_round"]:
-        return []
+        return sent
     model = scoring.train(con)
-    sent = []
     now = timeutil.iso(timeutil.now())
 
     # 1) فرصة جديدة عالية الملاءمة

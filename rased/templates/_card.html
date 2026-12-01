@@ -1,6 +1,7 @@
 {# بطاقة منافسة للبريد — أنماط مضمّنة لتوافق تطبيقات البريد على الجوال #}
-{% set cls_colors = {"not_required": ("#e7f6ec", "#1d6b3a"), "ok": ("#e7f6ec", "#1d6b3a"),
-                     "blocked": ("#fde8e8", "#9b1c1c"), "unknown": ("#fff6db", "#7a5a00")} %}
+{% set cls_colors = {"not_required": ("#e7f6ec", "#1d6b3a"), "required": ("#eef2ff", "#1e3a8a"),
+                     "ok": ("#eef2ff", "#1e3a8a"), "blocked": ("#eef2ff", "#1e3a8a"),
+                     "unknown": ("#fff6db", "#7a5a00")} %}
 {% set bg, fg = cls_colors[t.class_status] %}
 <div style="border:1px solid #e3e6ea;border-radius:12px;padding:14px 14px 12px;margin:0 0 12px;background:#ffffff;">
   <div style="font-size:12px;color:#6b7280;margin-bottom:4px;">

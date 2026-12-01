@@ -23,8 +23,24 @@ from .db import connect, kv_get, kv_set
 
 log = logging.getLogger("rased.ci")
 STATIC = Path(__file__).parent / "static"
-SPA_DIRS = ["all", "today", "makkah", "candidates", "applying", "status", "settings", "login"]
-VIEWS = ["all", "makkah", "candidates", "applying", "fits"]
+SPA_DIRS = ["all", "today", "makkah", "candidates", "status", "settings", "login"]
+# لا تُصدَّر قوائم «سأتقدم لها»/«تناسبني» ولا القرارات: الصفحة عامة
+VIEWS = ["all", "makkah", "candidates"]
+PRIVATE_KEYS = {"decision", "decision_label", "feedback", "changes"}
+
+
+def _blank(v):
+    return [] if isinstance(v, list) else 0 if isinstance(v, int) and not isinstance(v, bool) else None
+
+
+def _public(obj):
+    """يفرّغ من ردود الـAPI كل ما يكشف قراراتك أو ما تتابعه (القرار، وسجل تغييرات المتابَعة)،
+    مع إبقاء الحقول نفسها فارغة حتى تعمل الواجهة كما هي."""
+    if isinstance(obj, dict):
+        return {k: (_blank(v) if k in PRIVATE_KEYS else _public(v)) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_public(v) for v in obj]
+    return obj
 
 
 async def run_ci(infra: Infra, manual: bool, backlog_minutes: float) -> dict:
@@ -70,8 +86,9 @@ def export_site(infra: Infra, out: Path, repo: str | None = None) -> int:
     def save(path: str, name: str):
         r = client.get(path)
         r.raise_for_status()
-        (api / name).write_text(r.text, encoding="utf-8")
-        return r.json()
+        data = _public(r.json())
+        (api / name).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        return data
 
     save("/api/me", "me.json")
     save("/api/report", "report.json")

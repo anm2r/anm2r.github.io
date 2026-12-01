@@ -79,7 +79,7 @@ def enrich(t: dict, s: dict, model, public_url: str, feedback: dict | None = Non
         "main_activity": main_activity(_activity_id(t), t.get("activity")),
         "score": fit.score,
         "candidate": fit.candidate,
-        "class_status": fit.class_status,
+        "class_status": scoring.display_class_status(fit.class_status),
         "class_label": fit.class_label,
         "fit_reasons": fit.reasons,
         "deadline_label": timeutil.deadline_label(dl, ref_time),

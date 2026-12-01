@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -38,6 +39,24 @@ def close_stale_runs(con: sqlite3.Connection) -> int:
     return cur.rowcount
 
 
+def followed_env() -> set[str]:
+    """RASED_FOLLOWED: قائمة «سأتقدم لها» القادمة من جهازك إلى أسرار GitHub (لا تُحفظ في المستودع العام)."""
+    raw = os.environ.get("RASED_FOLLOWED", "").lstrip("﻿").strip()
+    if not raw:
+        return set()
+    try:
+        return {str(x).strip() for x in json.loads(raw) if str(x).strip()}
+    except ValueError:
+        log.warning("RASED_FOLLOWED ليس قائمة JSON صالحة — تُجوهل")
+        return set()
+
+
+def applying_refs(con: sqlite3.Connection) -> set[str]:
+    """«سأتقدم لها»: من تقييماتك المحلية ومن قائمة GitHub."""
+    local = {r["ref"] for r in con.execute("SELECT ref FROM feedback WHERE decision='applying'")}
+    return local | followed_env()
+
+
 def monitored_refs(con: sqlite3.Connection) -> list[str]:
     """المنافسات التي أتابعها (تناسبني/سأتقدم لها) + ما نُبّهت إليه ولم أرفضه، ولم يُغلق بعد."""
     now = timeutil.iso(timeutil.now())
@@ -47,7 +66,13 @@ def monitored_refs(con: sqlite3.Connection) -> list[str]:
            WHERE (f.decision IN ('fits','applying')
                   OR (f.ref IS NULL AND t.ref IN (SELECT ref FROM alerts WHERE kind='new_fit')))
              AND (t.deadline IS NULL OR t.deadline >= ?)""", (now,)).fetchall()
-    return [r["ref"] for r in rows]
+    refs = [r["ref"] for r in rows]
+    env = followed_env() - set(refs)
+    if env:
+        q = ",".join("?" * len(env))
+        refs += [r["ref"] for r in con.execute(
+            f"SELECT ref FROM tenders WHERE ref IN ({q}) AND (deadline IS NULL OR deadline >= ?)", (*env, now))]
+    return refs
 
 
 def _apply_relations(con, ref: str, rel: Relations, at: str):

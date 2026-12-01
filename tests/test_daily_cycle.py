@@ -173,7 +173,8 @@ def test_report_sections_order_and_card_fields(con, infra, notifier):
     i1, i2, i3 = html.index("منافسات قد تناسبك"), html.index("جميع فرص منطقة مكة المكرمة"), html.index("ملخص بقية المناطق")
     assert i1 < i2 < i3
     assert html.count("فتح إعلان اعتماد") == html.count("تقييم الفرصة") >= 3
-    assert "تصنيف المقاولين مطلوب: قطاع التشييد والبناء — غير متوفر لديك" in html
+    assert "تصنيف المقاولين مطلوب: قطاع التشييد والبناء" in html
+    assert "متوفر لديك" not in html                     # لا يُكشف ما تحمله من تصنيفات
     assert "آخر موعد لتقديم العروض" in html
     cand_part = html[i1:i2]
     assert "إنشاء مبنى إداري" not in cand_part          # التصنيف المطلوب غير متوفر ⇒ ليست مرشحة

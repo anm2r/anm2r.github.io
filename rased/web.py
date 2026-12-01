@@ -19,6 +19,7 @@ from .db import connect, kv_get, kv_set, row_to_dict
 from .notify import NotifyError, Notifier, send_ntfy, send_push, vapid_keys
 from .rounds import backlog_count, last_success
 from .settings import ALLOWED_REASONS, DECISIONS, SettingsError
+from .sync import sync_in_background
 
 log = logging.getLogger("rased.web")
 STATIC = Path(__file__).parent / "static"
@@ -224,6 +225,7 @@ def create_app(infra: Infra | None = None, con=None, notifier=None) -> FastAPI:
             (ref, body.decision, body.reason, note, now, now))
         con.execute("INSERT INTO feedback_history(ref,decision,reason,note,at) VALUES(?,?,?,?,?)",
                     (ref, body.decision, body.reason, note, now))
+        sync_in_background(con)          # «سأتقدم لها» ← أسرار GitHub لتنبيهات الجوال
         return {"ok": True, "saved_at": now, "saved_label": timeutil.ar_datetime(timeutil.from_iso(now)),
                 "decision": body.decision}
 
@@ -232,6 +234,7 @@ def create_app(infra: Infra | None = None, con=None, notifier=None) -> FastAPI:
         con.execute("DELETE FROM feedback WHERE ref=?", (ref,))
         con.execute("INSERT INTO feedback_history(ref,decision,reason,note,at) VALUES(?,?,?,?,?)",
                     (ref, None, None, "إلغاء القرار", timeutil.iso(timeutil.now())))
+        sync_in_background(con)
         return {"ok": True}
 
     # ------------------------------------------------------------ الإعدادات والحالة
