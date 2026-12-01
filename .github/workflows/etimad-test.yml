@@ -10,7 +10,7 @@ jobs:
     steps:
       - name: Install browser
         run: |
-          pip install playwright==1.48.0
+          pip install playwright
           python -m playwright install --with-deps chromium
       - name: Run test
         run: |
