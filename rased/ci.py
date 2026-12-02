@@ -86,6 +86,9 @@ async def run_ci(infra: Infra, manual: bool, backlog_minutes: float) -> dict:
         kv_set(con, "manual_request", timeutil.iso(timeutil.now()))
     did = await tick(con, infra, Notifier(con, infra), lambda: EtimadSource(), background=False)
     log.info("الجولات: %s · التقرير: %s", did["rounds"] or "لا جولة مستحقة", did["report"] or "—")
+    if not did["rounds"] and not did["report"]:
+        # إيقاظ بلا موعد مستحق (الجدول مرتان كل ساعة): استكمال قصير فقط
+        backlog_minutes = min(backlog_minutes, 3)
     if backlog_minutes > 0:
         async with EtimadSource() as src:
             try:
