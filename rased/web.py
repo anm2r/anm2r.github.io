@@ -186,7 +186,7 @@ def create_app(infra: Infra | None = None, con=None, notifier=None) -> FastAPI:
                 items.sort(key=lambda t: -t["score"])
             elif view == "fits":
                 items = [t for t in items if t["decision"] in ("fits", "applying")]
-        return {"view": view, "count": len(items), "items": [_public_card(t) for t in items[:500]]}
+        return {"view": view, "count": len(items), "items": [_public_card(t) for t in items[:2000]]}
 
     @app.get("/api/tenders/{ref}")
     def get_tender(ref: str, _=Depends(session)):
