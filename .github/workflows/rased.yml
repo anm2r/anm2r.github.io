@@ -9,7 +9,15 @@ on:
     # لذلك يُوقَظ الراصد مرتين كل ساعة (‎:17 و‎:47) من 9:17 حتى 18:47 بتوقيت مكة، وهو يقرر بنفسه:
     # ينفذ جولة 10:00/12:00/14:00/16:00/18:00 المستحقة (مهلة 110 دقائق) ولا يكررها، وإلا خرج سريعًا.
     - cron: "17,47 6-15 * * *"
-  workflow_dispatch:          # «رصد الآن»: زر Run workflow
+  # «رصد الآن» من الجوال (mode=manual، الافتراضي)، أو المنبّه الخارجي في المواعيد (mode=scheduled):
+  # GitHub يُسقط أغلب التشغيلات المجدولة، فمنبّه خارجي (cron-job.org) يستدعي هذا المسار في 10/12/14/16/18
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "manual = رصد الآن · scheduled = موعد مجدول (من المنبّه الخارجي)"
+        type: choice
+        options: [manual, scheduled]
+        default: manual
 
 permissions:
   contents: write             # حفظ القاعدة في فرع state
@@ -73,8 +81,13 @@ jobs:
           RASED_FOLLOWED: ${{ vars.RASED_FOLLOWED }}        # القائمة القديمة («سأتقدم لها» فقط)
           RASED_LOG: INFO
         run: |
-          # «رصد الآن» من الجوال: جولة سريعة بلا استكمال المتأخر؛ الجولات المجدولة تستكمل 4 دقائق (والإيقاظ كل نصف ساعة يكمل الباقي)
-          python -m rased ci --site site ${{ github.event_name == 'workflow_dispatch' && '--manual --backlog-minutes 0' || '--backlog-minutes 4' }}
+          # «رصد الآن» من الجوال: جولة سريعة بلا استكمال المتأخر.
+          # الموعد المجدول (من GitHub أو المنبّه الخارجي): الجولة المستحقة ثم 8 دقائق استكمال للمتأخر.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.mode }}" != "scheduled" ]; then
+            python -m rased ci --site site --manual --backlog-minutes 0
+          else
+            python -m rased ci --site site --backlog-minutes 8
+          fi
 
       - name: حفظ قاعدة البيانات مشفّرة في فرع state
         if: always()

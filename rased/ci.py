@@ -76,13 +76,14 @@ async def run_ci(infra: Infra, manual: bool, backlog_minutes: float) -> dict:
     from .etimad import EtimadSource
     from .notify import Notifier
     from .rounds import enrich_backlog
-    from .scheduler import tick
+    from .scheduler import due_slots, tick
     from . import settings as settings_mod
 
     con = connect(infra.db_path)
     import_feedback(con)
     s = settings_mod.get_all(con)
-    if manual:
+    # «رصد الآن» وقتَ موعدٍ مستحق: تكفي جولة الموعد (لا جولة يدوية ثانية تكرر الجلب نفسه وتضغط اعتماد)
+    if manual and not due_slots(con, s, timeutil.now()):
         kv_set(con, "manual_request", timeutil.iso(timeutil.now()))
     did = await tick(con, infra, Notifier(con, infra), lambda: EtimadSource(), background=False)
     log.info("الجولات: %s · التقرير: %s", did["rounds"] or "لا جولة مستحقة", did["report"] or "—")

@@ -119,17 +119,34 @@ async def _read_details(con, src: Source, items, at: str, budget_end, clock, on_
             _apply_relations(con, ref, await src.relations(id_str), at)
         except Exception as e:  # noqa: BLE001
             failed += 1
-            kv_set(con, f"detail_fail:{ref}", (kv_get(con, f"detail_fail:{ref}") or 0) + 1)
+            kv_set(con, f"detail_fail:{ref}", {"n": _fail_count(con, ref) + 1, "day": clock().date().isoformat()})
             log.warning("تعذرت تفاصيل %s: %s", ref, e)
         done += 1
     return failed, done
 
 
-MAX_DETAIL_FAILS = 3      # منافسة تتعذر تفاصيلها 3 مرات لا تُعاد في الاستكمال (توفير وقت كل جولة)
+MAX_DETAIL_FAILS = 3      # منافسة تتعذر تفاصيلها 3 مرات تُترك بقية اليوم، ثم تُعاد مرة واحدة كل يوم
 
 
-def _gave_up(con, ref: str) -> bool:
-    return (kv_get(con, f"detail_fail:{ref}") or 0) >= MAX_DETAIL_FAILS
+def _fail_state(con, ref: str) -> tuple[int, str | None]:
+    v = kv_get(con, f"detail_fail:{ref}")
+    if isinstance(v, dict):
+        return int(v.get("n") or 0), v.get("day")
+    return int(v or 0), None           # الصيغة القديمة: عدد فقط
+
+
+def _fail_count(con, ref: str) -> int:
+    return _fail_state(con, ref)[0]
+
+
+def _gave_up(con, ref: str, today: str | None = None) -> bool:
+    """بلا منطقة ولا تصنيف لا تظهر المنافسة في «مكة» ولا «المرشحة»، فلا تُترك نهائيًا:
+    بعد 3 محاولات متعذرة تُؤجَّل إلى اليوم التالي، وتُعاد بعدها محاولة واحدة يوميًا."""
+    n, day = _fail_state(con, ref)
+    if n < MAX_DETAIL_FAILS:
+        return False
+    today = today or timeutil.now().date().isoformat()
+    return day == today                # الصيغة القديمة (بلا يوم) تُعاد فورًا
 
 
 async def _read_basic(con, src: Source, refs, budget_end, clock, should_stop=None) -> int:
@@ -157,6 +174,9 @@ async def _read_basic(con, src: Source, refs, budget_end, clock, should_stop=Non
 _OPEN = "(deadline IS NULL OR deadline>=?)"
 _CORE_SQL = ("(CASE WHEN activity LIKE '%مقاولات%' OR activity LIKE '%صيانة%' OR activity LIKE '%التشغيل%' "
              "OR activity LIKE '%إنشاءات%' OR activity LIKE '%تشييد%' THEN 0 ELSE 1 END)")
+# ترتيب الاستكمال: مكة أولًا، ثم المقاولات والصيانة، ثم الأقرب إغلاقًا (ما يُغلق قريبًا يُحتاج قبل غيره)
+_PRIO_SQL = (f"(CASE WHEN COALESCE(regions,'') LIKE '%مكة%' THEN 0 ELSE 1 END), {_CORE_SQL}, "
+             "COALESCE(deadline,'9999'), first_seen_at DESC")
 
 
 def backlog_count(con, at: str | None = None) -> int:
@@ -174,12 +194,12 @@ async def enrich_backlog(con, src: Source, budget_minutes: float, should_stop=No
     at = timeutil.iso(clock())
     end = clock() + timedelta(minutes=budget_minutes)
     rel = [(r["ref"], r["id_str"]) for r in con.execute(
-        f"SELECT ref, id_str FROM tenders WHERE details_ok=0 AND {_OPEN} ORDER BY {_CORE_SQL}, first_seen_at DESC",
-        (at,)) if not _gave_up(con, r["ref"])]
+        f"SELECT ref, id_str FROM tenders WHERE details_ok=0 AND {_OPEN} ORDER BY {_PRIO_SQL}",
+        (at,)) if not _gave_up(con, r["ref"], clock().date().isoformat())]
     _, d1 = await _read_details(con, src, rel, at, end, clock, should_stop=should_stop)
     basic = [r["ref"] for r in con.execute(
         f"SELECT ref FROM tenders WHERE COALESCE(basic_ok,0)=0 AND details_ok=1 AND {_OPEN} "
-        f"ORDER BY {_CORE_SQL}, first_seen_at DESC", (at,))]
+        f"ORDER BY {_PRIO_SQL}", (at,))]
     d2 = await _read_basic(con, src, basic, end, clock, should_stop=should_stop)
     left = backlog_count(con, at)
     kv_set(con, "backlog", {"left": left, "at": timeutil.iso(clock())})

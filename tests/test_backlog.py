@@ -55,3 +55,62 @@ def test_background_enrichment_fills_backlog_and_stops_on_request(con):
     kv_set(con, "manual_request", None)
     out = asyncio.run(enrich_backlog(con, src, 4, clock=clock))
     assert out["details"] == 10 and _no_details(con) == 0
+
+
+class FlakySource(SweepSource):
+    """تفاصيل منافسات محددة تتعذر دائمًا، ويُسجَّل ترتيب طلب التفاصيل."""
+
+    def __init__(self, items, active, broken=()):
+        super().__init__(items, active)
+        self.broken = set(broken)
+        self.order: list[str] = []
+
+    async def relations(self, id_str):
+        ref = id_str[2:-2]
+        self.order.append(ref)
+        if ref in self.broken:
+            self.detail_calls += 1
+            raise RuntimeError("صفحة التحدي")
+        return await super().relations(id_str)
+
+
+def test_failed_details_retried_next_day_not_abandoned(con):
+    clock = Clock(T(2026, 12, 9, 10))
+    s = settings_mod.get_all(con)
+    old = _old_open(2)
+    bad = old[0]["referenceNumber"]
+    src = FlakySource([item("261100000001", published=T(2026, 12, 9, 8))], active=old, broken={bad})
+    asyncio.run(run_round(con, src, s, kind="manual", clock=clock))
+    for _ in range(4):                                   # 3 محاولات ثم تُؤجَّل بقية اليوم
+        asyncio.run(enrich_backlog(con, src, 4, clock=clock))
+    assert src.order.count(bad) == 3
+    clock.set(T(2026, 12, 10, 10))                       # اليوم التالي: محاولة واحدة
+    asyncio.run(enrich_backlog(con, src, 4, clock=clock))
+    asyncio.run(enrich_backlog(con, src, 4, clock=clock))
+    assert src.order.count(bad) == 4
+    src.broken.clear()                                   # زال العائق: تكتمل في اليوم التالي
+    clock.set(T(2026, 12, 11, 10))
+    asyncio.run(enrich_backlog(con, src, 4, clock=clock))
+    assert _no_details(con) == 0
+
+
+def test_legacy_fail_counter_is_retried(con):
+    from rased.rounds import _gave_up
+    kv_set(con, "detail_fail:X1", 3)                     # الصيغة القديمة: عدد بلا يوم
+    assert not _gave_up(con, "X1", "2026-12-09")
+
+
+def test_backlog_priority_makkah_then_nearest_deadline(con):
+    clock = Clock(T(2026, 12, 9, 10))
+    s = settings_mod.get_all(con)
+    supply = "توريد أجهزة حاسب"
+    far = item("2509000000001", activity=supply, published=T(2026, 9, 1), deadline=T(2027, 1, 30, 10))
+    near = item("2509000000002", activity=supply, published=T(2026, 9, 1), deadline=T(2026, 12, 12, 10))
+    mak = item("2509000000003", activity=supply, published=T(2026, 9, 1), deadline=T(2027, 1, 30, 10))
+    src = FlakySource([item("261100000001", published=T(2026, 12, 9, 8))], active=[far, near, mak])
+    asyncio.run(run_round(con, src, s, kind="manual", clock=clock))
+    con.execute("UPDATE tenders SET regions=? WHERE ref=?", ('["منطقة مكة المكرمة"]', mak["referenceNumber"]))
+    con.execute("UPDATE tenders SET regions=NULL WHERE ref IN (?,?)", (far["referenceNumber"], near["referenceNumber"]))
+    src.order.clear()
+    asyncio.run(enrich_backlog(con, src, 4, clock=clock))
+    assert src.order == [mak["referenceNumber"], near["referenceNumber"], far["referenceNumber"]]
