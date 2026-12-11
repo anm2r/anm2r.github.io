@@ -339,7 +339,7 @@ document.getElementById("scanBtn").addEventListener("click", startScan);
 
 /* ------------------------------------------------------------ البطاقات */
 // قائمة اعتماد تعيد أحيانًا 0 لكراسة قيمتها الفعلية في صفحة المنافسة أعلى، فلا نقول «مجانية» قبل قراءتها
-const priceLabel = (p, basicOk) => p > 0 ? Math.round(p).toLocaleString("en-US") + " ريال"
+const priceLabel = (p, basicOk) => p > 0 ? Number(p).toLocaleString("en-US", { maximumFractionDigits: 2 }) + " ريال"
   : (basicOk ? (p === 0 ? "مجانية" : "—") : "لم تُقرأ بعد");
 
 // «2026-12-30T10:00:00+03:00» ← «2026-12-30 10:00» (توقيت مكة كما يعرضه اعتماد)
@@ -352,10 +352,31 @@ const dt = (iso, withTime = true) => {
 const todayRiyadh = () => new Date().toLocaleDateString("en-CA", { timeZone: "Asia/Riyadh" });
 const isNewToday = (t) => (t.first_seen_at || "").slice(0, 10) === todayRiyadh();
 
+const countdownUnits = ["يوم", "ساعة", "دقيقة", "ثانية"];
+const secondsPerUnit = [86400, 3600, 60, 1];
+
+function countdownContent(remaining, precise) {
+  const seconds = Math.ceil(remaining / 1000);
+  if (seconds <= 0) return "انتهى موعد التقديم";
+  const units = precise ? secondsPerUnit : secondsPerUnit.slice(0, 3);
+  const displayed = precise ? seconds : Math.ceil(seconds / 60) * 60;
+  return units.map((unit, i) => {
+    const value = Math.floor((i === 0 ? displayed : displayed % secondsPerUnit[i - 1]) / unit);
+    return `<span class="countdown-unit"><b>${i ? String(value).padStart(2, "0") : value}</b><small>${countdownUnits[i]}</small></span>`;
+  }).join("");
+}
+
+function countdown(deadline, precise = false) {
+  const end = Date.parse(deadline);
+  if (!Number.isFinite(end)) return "";
+  const remaining = end - Date.now();
+  return `<div class="countdown ${precise ? "countdown-precise" : "countdown-compact"}${remaining <= 0 ? " over" : remaining < 72 * 3600000 ? " urgent" : ""}" data-end="${end}">
+    <span class="countdown-label">الوقت المتبقي</span><span class="countdown-units" role="timer" aria-live="off">${countdownContent(remaining, precise)}</span>
+  </div>`;
+}
+
 function summaryCard(t) {
   const title = `/t/${encodeURIComponent(t.ref)}`;
-  const hoursLeft = (Date.parse(t.deadline) - Date.now()) / 3600000;
-  const urgency = hoursLeft >= 0 && hoursLeft < 72 ? "soon" : hoursLeft < 0 ? "closed" : "";
   return `<article class="card summary-card">
     <div class="summary-head">
       <span class="meta">${esc(t.agency || "جهة غير محددة")}</span>
@@ -369,11 +390,12 @@ function summaryCard(t) {
       <span class="pill ${esc(t.class_status)}">${esc(t.class_label)}</span>
       ${t.decision_label ? `<span class="tag">${esc(t.decision_label)}</span>` : ""}
     </div>
+    <div class="summary-facts">
+      <div class="booklet-price"><span class="muted">قيمة شراء الكراسة</span><strong>${esc(priceLabel(t.booklet_price, t.basic_ok))}</strong></div>
+      <div class="deadline-summary"><span class="muted">آخر موعد للتقديم</span><strong>${esc(t.deadline_display || "غير متاح")}</strong></div>
+    </div>
     <div class="summary-foot">
-      <div class="deadline-summary ${urgency}">
-        <span class="muted">${urgency === "soon" ? "يُغلق قريبًا" : urgency === "closed" ? "أُغلق التقديم" : "آخر موعد للتقديم"}</span>
-        <strong>${esc(t.deadline_display || "غير متاح")}</strong>
-      </div>
+      ${countdown(t.deadline)}
       <a class="details-link" href="${title}" data-link aria-label="تفاصيل: ${esc(t.name)}">التفاصيل <span aria-hidden="true">←</span></a>
     </div>
   </article>`;
@@ -390,9 +412,10 @@ function detailCard(t) {
     <div class="activity"><span>النشاط</span> ${esc(actOf(t))}${t.activity ? ` <small>— ${esc(t.activity)}</small>` : ""}</div>
     <div class="pill ${esc(t.class_status)}">${esc(t.class_label)}</div>
     <div class="pill deadline">آخر موعد لتقديم العروض: ${esc(t.deadline_display || "موعد التقديم غير متاح")}
-      ${t.deadline ? `<span class="countdown" data-deadline="${esc(t.deadline)}"></span>` : ""}</div>
+</div>
+    ${countdown(t.deadline, true)}
     <div class="facts">
-      <div><span>قيمة وثائق المنافسة</span><b>${esc(priceLabel(t.booklet_price, t.basic_ok))}</b></div>
+      <div><span>قيمة شراء الكراسة</span><b>${esc(priceLabel(t.booklet_price, t.basic_ok))}</b></div>
       <div><span>مدة العقد</span><b>${esc(dur)}</b></div>
       <div><span>تاريخ النشر</span><b class="ltr">${esc(dt(t.published_at, false))}</b></div>
       <div><span>تاريخ ووقت فتح العروض</span><b class="ltr">${esc(dt(t.opening))}</b></div>
@@ -492,20 +515,18 @@ document.addEventListener("change", (e) => {
 });
 
 /* ------------------------------------------------------------ عداد الوقت المتبقي */
+let lastCountdownMinute = -1;
 function tickCountdowns() {
   const now = Date.now();
-  document.querySelectorAll(".countdown[data-deadline]").forEach((el) => {
-    const end = Date.parse(el.dataset.deadline);
-    if (isNaN(end)) return;
-    let s = Math.floor((end - now) / 1000);
-    if (s <= 0) { el.textContent = "انتهى موعد التقديم"; el.className = "countdown over"; return; }
-    const d = Math.floor(s / 86400); s %= 86400;
-    const h = Math.floor(s / 3600); s %= 3600;
-    const m = Math.floor(s / 60); s %= 60;
-    const p = (x) => String(x).padStart(2, "0");
-    el.innerHTML = `متبقٍ <b>${d}</b> يوم <b>${p(h)}</b>:<b>${p(m)}</b>:<b>${p(s)}</b>`;
-    el.className = "countdown" + (d < 3 ? " urgent" : "");
-    el.title = "أيام ثم ساعات:دقائق:ثوانٍ";
+  const minute = Math.floor(now / 60000);
+  const selector = minute === lastCountdownMinute ? ".countdown-precise" : ".countdown";
+  lastCountdownMinute = minute;
+  document.querySelectorAll(`${selector}:not(.over)`).forEach(el => {
+    const remaining = Number(el.dataset.end) - now;
+    const precise = el.classList.contains("countdown-precise");
+    el.classList.toggle("over", remaining <= 0);
+    el.classList.toggle("urgent", remaining > 0 && remaining < 72 * 3600000);
+    el.querySelector(".countdown-units").innerHTML = countdownContent(remaining, precise);
   });
 }
 setInterval(tickCountdowns, 1000);

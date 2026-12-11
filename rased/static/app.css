@@ -79,10 +79,22 @@ a { color: var(--brand); }
 .facts span { display: block; font-size: 12px; color: var(--muted); }
 .facts b { font-size: 15px; }
 /* عداد الوقت المتبقي */
-.countdown { display: block; margin-top: 4px; font-size: 14px; font-variant-numeric: tabular-nums; }
-.countdown b { font-size: 16px; }
-.countdown.urgent { color: var(--bad); }
-.countdown.over { color: var(--muted); }
+.countdown {
+  display: grid; gap: 5px; padding: 8px; border-radius: 10px;
+  background: var(--brand-soft); color: var(--brand); font-variant-numeric: tabular-nums;
+}
+.countdown-label { font-size: 12px; font-weight: 700; }
+.countdown-units { display: flex; gap: 4px; align-items: stretch; }
+.countdown-unit { display: grid; place-items: center; min-inline-size: 35px; padding: 3px 5px;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--card); line-height: 1.25; }
+.countdown-unit b { font-size: 15px; }
+.countdown-unit small { font-size: 10px; }
+.countdown.urgent { background: var(--warn-bg); color: var(--warn); }
+.countdown.over { background: var(--bg); color: var(--muted); font-size: 13px; }
+.countdown.over .countdown-label { display: none; }
+.countdown-precise { margin-block: 8px 12px; padding: 10px; }
+.countdown-precise .countdown-unit { flex: 1; padding: 6px; }
+.countdown-precise .countdown-unit b { font-size: 20px; }
 .icon-btn { display: grid; place-items: center; width: 44px; height: 44px; border: 1px solid var(--line);
   border-radius: 10px; font-size: 22px; line-height: 1; text-decoration: none; color: var(--ink); }
 main { max-width: 1220px; margin: 0 auto; padding: 22px 16px; }
@@ -280,8 +292,12 @@ th, td { text-align: right; padding: 6px 4px; border-bottom: 1px solid var(--lin
 .filter-tools .filters { margin: 0; }
 .filter-tools .actfilter label { margin-bottom: 4px; }
 .filter-tools .actfilter select { margin-top: 0; }
-.deadline-summary.soon :is(span,strong) { color: var(--warn); }
-.deadline-summary.closed :is(span,strong) { color: var(--muted); }
+.summary-facts { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: 8px;
+  padding-top: 7px; border-top: 1px solid var(--line); }
+.summary-facts strong { display: block; font-size: 13px; }
+.booklet-price strong { color: var(--brand); }
+.summary-foot { flex-wrap: wrap; }
+.summary-foot .details-link { margin-inline-start: auto; }
 .check input { accent-color: var(--brand); }
 @media (min-width: 680px) {
   .list-controls { grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); }
