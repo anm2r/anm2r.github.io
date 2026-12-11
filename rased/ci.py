@@ -23,7 +23,7 @@ from .db import connect, kv_get, kv_set
 
 log = logging.getLogger("rased.ci")
 STATIC = Path(__file__).parent / "static"
-SPA_DIRS = ["all", "today", "makkah", "candidates", "applying", "status", "settings", "login"]
+SPA_DIRS = ["all", "markets", "today", "makkah", "candidates", "applying", "status", "settings", "login"]
 # لا تُصدَّر قوائم «سأتقدم لها»/«تناسبني» ولا القرارات: الصفحة عامة
 VIEWS = ["all", "makkah", "candidates"]
 PRIVATE_KEYS = {"decision", "decision_label", "feedback", "changes"}
@@ -72,7 +72,7 @@ def import_feedback(con) -> int | None:
     return n
 
 
-async def run_ci(infra: Infra, manual: bool, backlog_minutes: float) -> dict:
+async def run_ci(infra: Infra, manual: bool, backlog_minutes: float, markets_only: bool = False) -> dict:
     from .etimad import EtimadSource
     from .notify import Notifier
     from .rounds import enrich_backlog
@@ -82,10 +82,17 @@ async def run_ci(infra: Infra, manual: bool, backlog_minutes: float) -> dict:
     con = connect(infra.db_path)
     import_feedback(con)
     s = settings_mod.get_all(con)
+    from .markets import scan
+    if markets_only:
+        try:
+            await scan(con, s, Notifier(con, infra), infra.public_url, timeutil.now())
+        finally:
+            con.close()
+        return {"rounds": [], "report": None}
     # «رصد الآن» وقتَ موعدٍ مستحق: تكفي جولة الموعد (لا جولة يدوية ثانية تكرر الجلب نفسه وتضغط اعتماد)
     if manual and not due_slots(con, s, timeutil.now()):
         kv_set(con, "manual_request", timeutil.iso(timeutil.now()))
-    did = await tick(con, infra, Notifier(con, infra), lambda: EtimadSource(), background=False)
+    did = await tick(con, infra, Notifier(con, infra), lambda: EtimadSource(), background=False, market_scan=scan)
     log.info("الجولات: %s · التقرير: %s", did["rounds"] or "لا جولة مستحقة", did["report"] or "—")
     if not did["rounds"] and not did["report"]:
         # إيقاظ بلا موعد مستحق (الجدول مرتان كل ساعة): استكمال قصير فقط
@@ -126,6 +133,7 @@ def export_site(infra: Infra, out: Path, repo: str | None = None) -> int:
 
     save("/api/me", "me.json")
     save("/api/report", "report.json")
+    save("/api/markets", "markets.json")
     save("/api/scan", "scan.json")
     save("/api/status", "status.json")
     refs: set[str] = set()

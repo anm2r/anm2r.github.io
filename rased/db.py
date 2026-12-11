@@ -6,6 +6,14 @@ import sqlite3
 from pathlib import Path
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS market_offers (
+  source TEXT NOT NULL, source_key TEXT NOT NULL, group_id TEXT NOT NULL,
+  title TEXT NOT NULL, city TEXT NOT NULL, url TEXT NOT NULL, end_date TEXT NOT NULL,
+  kind TEXT NOT NULL, description TEXT NOT NULL, first_seen TEXT NOT NULL, active INTEGER NOT NULL,
+  PRIMARY KEY (source, source_key)
+);
+CREATE INDEX IF NOT EXISTS market_groups ON market_offers(group_id);
+CREATE TABLE IF NOT EXISTS market_alerts (group_id TEXT PRIMARY KEY, pending INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL

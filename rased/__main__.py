@@ -166,7 +166,7 @@ def cmd_ci(args):
     from pathlib import Path
     from .ci import export_site, run_ci
     infra = load_infra()
-    did = asyncio.run(run_ci(infra, manual=args.manual, backlog_minutes=args.backlog_minutes))
+    did = asyncio.run(run_ci(infra, manual=args.manual, backlog_minutes=args.backlog_minutes, markets_only=args.markets_only))
     n = export_site(infra, Path(args.site), repo=os.environ.get("GITHUB_REPOSITORY"))
     print(json.dumps({"rounds": did["rounds"], "report": did["report"], "backlog": did.get("backlog"),
                       "cards": n}, ensure_ascii=False))
@@ -206,6 +206,7 @@ def main(argv=None):
     a = sub.add_parser("fetch-one"); a.add_argument("ref", nargs="?"); a.add_argument("--browser", action="store_true")
     a.set_defaults(f=cmd_fetch_one)
     a = sub.add_parser("ci"); a.add_argument("--site", default="site"); a.add_argument("--manual", action="store_true")
+    a.add_argument("--markets-only", action="store_true")
     a.add_argument("--backlog-minutes", type=float, default=10); a.set_defaults(f=cmd_ci)
     sub.add_parser("sync-followed").set_defaults(f=cmd_sync_followed)
     a = sub.add_parser("export-site"); a.add_argument("--site", default="site"); a.add_argument("--repo")

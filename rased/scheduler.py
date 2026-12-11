@@ -88,7 +88,7 @@ def _round_wanted(con, s, clock) -> bool:
     return bool(kv_get(con, "manual_request")) or bool(due_slots(con, s, clock()))
 
 
-async def tick(con, infra: Infra, notifier, source_factory, clock=timeutil.now, background: bool = False) -> dict:
+async def tick(con, infra: Infra, notifier, source_factory, clock=timeutil.now, background: bool = False, market_scan=None) -> dict:
     """دورة واحدة من العامل (قابلة للاختبار بساعة وهمية)."""
     s = settings_mod.get_all(con)
     now = clock()
@@ -109,6 +109,8 @@ async def tick(con, infra: Infra, notifier, source_factory, clock=timeutil.now, 
         did["rounds"].append(("manual", res.ok))
     now = clock()
     kv_set(con, "worker_heartbeat", timeutil.iso(now))
+    if market_scan and did["rounds"]:
+        await market_scan(con, s, notifier, infra.public_url, now)
     if report_due(con, s, now):
         rep = pipeline.send_daily_report(con, s, now.date(), notifier, infra.public_url, cutoff=now)
         did["report"] = rep.coverage
@@ -132,9 +134,10 @@ async def run_forever(con, infra: Infra, notifier, source_factory, interval: flo
     n = close_stale_runs(con)
     if n:
         log.warning("سُجّلت %s جولة منقطعة كمتعذرة", n)
+    from .markets import scan
     while True:
         try:
-            await tick(con, infra, notifier, source_factory, background=True)
+            await tick(con, infra, notifier, source_factory, background=True, market_scan=scan)
         except Exception:  # noqa: BLE001
             log.exception("خطأ غير متوقع في دورة العامل")
         await asyncio.sleep(interval)

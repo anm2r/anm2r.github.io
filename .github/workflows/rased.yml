@@ -4,6 +4,9 @@
 name: rased
 
 on:
+  push:
+    branches: [main]
+    paths: ['rased/markets.py']
   schedule:
     # GitHub لا يضمن وقت التشغيل المجدول: قد يتأخر عند الضغط أو يُسقَط كليًا (حدث فعلًا مع موعد 10:03).
     # لذلك يُوقَظ الراصد مرتين كل ساعة (‎:17 و‎:47) من 9:17 حتى 18:47 بتوقيت مكة، وهو يقرر بنفسه:
@@ -83,7 +86,9 @@ jobs:
         run: |
           # «رصد الآن» من الجوال: جولة سريعة بلا استكمال المتأخر.
           # الموعد المجدول (من GitHub أو المنبّه الخارجي): الجولة المستحقة ثم 8 دقائق استكمال للمتأخر.
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.mode }}" != "scheduled" ]; then
+          if [ "${{ github.event_name }}" = "push" ]; then
+            python -m rased ci --site site --markets-only
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.mode }}" != "scheduled" ]; then
             python -m rased ci --site site --manual --backlog-minutes 0
           else
             python -m rased ci --site site --backlog-minutes 8

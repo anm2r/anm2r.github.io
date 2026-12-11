@@ -162,7 +162,7 @@ async function loadMe() {
 /* ------------------------------------------------------------ زر «رصد الآن» */
 // يطلب جولة فورية في أي وقت، ثم يتابع حالتها حتى تنتهي ويحدّث الشاشة الحالية.
 const scan = { timer: null, watching: false, baseline: null };
-const REFRESH_VIEWS = ["/", "/all", "/today", "/makkah", "/candidates", "/applying", "/status"];
+const REFRESH_VIEWS = ["/", "/all", "/today", "/makkah", "/candidates", "/applying", "/status", "/markets"];
 
 function scanSet(label, busy, title) {
   const b = document.getElementById("scanBtn");
@@ -596,6 +596,21 @@ const sortTenders = {
   recent: (a, b) => (b.published_at || b.first_seen_at || "").localeCompare(a.published_at || a.first_seen_at || ""),
 };
 
+async function viewMarkets() {
+  setTab("all");
+  const data = await api("GET", "/api/markets");
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Riyadh", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const items = data.items.filter(item => !item.end || item.end >= today);
+  const warnings = data.sources.filter(s => s.error || !s.checked);
+  $view.innerHTML = `<header class="page-heading"><h1>فرص المنصات</h1><a class="btn ghost" href="/all" data-link>منافسات اعتماد</a></header>
+    <p>${esc(items.length)} فرصة متاحة</p>
+    ${warnings.map(s => `<p class="banner warn">${esc(s.name)} · ${s.checked ? "تعذر التحديث، آخر تحقق " + esc(s.checked.slice(0,10)) : "بانتظار أول رصد ناجح"}</p>`).join("")}
+    <div class="cards-grid">${items.map(t => `<article class="card summary-card" data-market-id="${esc(t.id)}">
+      <h2>${esc(t.title)}</h2><p>${esc(t.city)}</p><p>${esc(t.kind)}${t.end ? ` · <time datetime="${esc(t.end)}">${esc(t.end)}</time>` : ""}</p>
+      ${t.sources.map(s => `<a class="btn ghost" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">فتح في ${esc(s.name)}${s.name === "سقف" ? " · #" + esc(s.ref) : ""}</a>`).join(" ")}
+    </article>`).join("")}</div>${items.length ? "" : '<p class="empty card">لا توجد فرص مفتوحة في آخر رصد.</p>'}`;
+}
+
 async function viewList(view, title, empty) {
   setTab(view);
   let r;
@@ -611,7 +626,7 @@ async function viewList(view, title, empty) {
   }
   const prefs = listPreferences.get(view) || { query: "", sort: view === "candidates" ? "score" : view === "applying" ? "deadline" : "recent" };
   listPreferences.set(view, prefs);
-  $view.innerHTML = `<header class="page-heading"><h1>${esc(title)}</h1></header>${scanBanner()}
+  $view.innerHTML = `<header class="page-heading"><h1>${esc(title)}</h1>${view === "all" ? '<a class="btn ghost" data-link href="/markets">فرص المنصات الخمس ←</a>' : ""}</header>${scanBanner()}
     <section class="filter-panel" aria-label="البحث والفرز">
       <div class="list-controls">
         <label class="search-field" for="tenderSearch">بحث في المنافسات
@@ -1179,6 +1194,7 @@ async function route(keepScroll) {
     if (p === "/login") { history.replaceState(null, "", "/"); return route(); }
     // الصفحة الرئيسية: كل المنافسات المفتوحة المحفوظة (لا تتصفّر مع بداية يوم جديد)
     if (p === "/" || p === "/all") await viewList("all", "كل المنافسات المفتوحة", "لا توجد منافسات مفتوحة محفوظة بعد — اضغط «رصد الآن».");
+    else if (p === "/markets") await viewMarkets();
     else if (p === "/today") await viewToday();
     else if (p === "/makkah") await viewList("makkah", "فرص منطقة مكة المكرمة", "لا توجد فرص مفتوحة في منطقة مكة حاليًا.");
     else if (p === "/candidates") await viewList("candidates", "الفرص المرشحة", "لا توجد فرص مرشحة مفتوحة.");

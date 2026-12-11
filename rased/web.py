@@ -23,7 +23,7 @@ from .sync import sync_in_background
 
 log = logging.getLogger("rased.web")
 STATIC = Path(__file__).parent / "static"
-SPA_ROUTES = ["/", "/all", "/today", "/makkah", "/candidates", "/applying", "/settings", "/status", "/login"]
+SPA_ROUTES = ["/", "/all", "/markets", "/today", "/makkah", "/candidates", "/applying", "/settings", "/status", "/login"]
 
 
 class LoginIn(BaseModel):
@@ -260,6 +260,11 @@ def create_app(infra: Infra | None = None, con=None, notifier=None) -> FastAPI:
         except json.JSONDecodeError:
             raise HTTPException(400, "JSON غير صالح")
         return {"ok": True, "settings": s}
+
+    @app.get("/api/markets")
+    def markets(_=Depends(session)):
+        from .markets import snapshot
+        return snapshot(con)
 
     @app.get("/api/status")
     def status(_=Depends(session)):
