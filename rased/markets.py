@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, replace
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import hashlib
 import logging
 import re
@@ -262,7 +262,7 @@ def snapshot(con, now=None):
                                      end=row["end_date"], kind=row["kind"], sources=[]))
         item["sources"].append(dict(name=SOURCES[row["source"]][0], url=row["url"], ref=row["source_key"]))
     return dict(items=list(groups.values()), sources=[
-        dict(name=name, checked=kv_get(con, "market-ok-" + src), error=bool(kv_get(con, "market-error-" + src)))
+        dict(name=name, checked=kv_get(con, "market-ok-" + src), via_local=bool(kv_get(con, "market-relay-" + src)), error=bool(kv_get(con, "market-error-" + src)))
         for src, (name, _) in SOURCES.items()])
 
 
@@ -288,16 +288,48 @@ def send_new(con, settings, notifier, public_url, now):
     con.executemany("UPDATE market_alerts SET pending=? WHERE group_id=?", [(0 if channels else 1, i) for (i,) in ids])
 
 
+async def cached_muqawil(client, con, now):
+    url = "https://raw.githubusercontent.com/anm2r/anm2r.github.io/market-feed/muqawil.json"
+    response = await client.get(url)
+    response.raise_for_status()
+    data = response.json()
+    at = datetime.fromisoformat(data["checked"])
+    if at.tzinfo is None or at > now + timedelta(minutes=5) or now - at > timedelta(days=2):
+        raise ValueError("Feed outside freshness window")
+    if not isinstance(data["items"], list):
+        raise ValueError("Invalid feed")
+    rows = []
+    for record in data["items"]:
+        key = record["key"]
+        if not re.fullmatch(r"[0-9a-fA-F-]{36}", key) or not record["title"]:
+            raise ValueError("Invalid project reference")
+        rows.append(Offer(key, clean(record["title"]), clean(record["city"]),
+                          "https://muqawil.org/ar/market/projects/" + key,
+                          date.fromisoformat(record["end"]), "موعد الترسية التقريبي"))
+    previous = kv_get(con, "market-ok-muqawil")
+    if not previous or at >= datetime.fromisoformat(previous):
+        apply_scan(con, "muqawil", rows, at)
+        kv_set(con, "market-relay-muqawil", True)
+    return at
+
+
 async def scan(con, settings, notifier, public_url, now):
     async with httpx.AsyncClient(timeout=20, follow_redirects=True, verify=ssl.create_default_context()) as client:
         results = await asyncio.gather(*(asyncio.wait_for(collect(client, src, now.date()), 100)
                                          for src in SOURCES), return_exceptions=True)
+        if isinstance(results[0], Exception):
+            try:
+                checked = await cached_muqawil(client, con, now)
+                log.info("Muqawil public feed verified at %s", checked)
+            except (ValueError, KeyError, TypeError, httpx.HTTPError) as error:
+                log.warning("Muqawil public feed unavailable: %s", type(error).__name__)
     for source, result in zip(SOURCES, results):
         if isinstance(result, BaseException):
             kv_set(con, "market-error-" + source, type(result).__name__)
             log.warning("Marketplace %s failed: %s", source, type(result).__name__)
             continue
         apply_scan(con, source, result, now)
+        kv_set(con, "market-relay-" + source, False)
         log.info("Marketplace %s: %d observed, %d open", source, len(result),
                  sum(is_open(source, i, now.date()) for i in result))
     send_new(con, settings, notifier, public_url, now)

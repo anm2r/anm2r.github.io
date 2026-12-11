@@ -38,3 +38,25 @@ def test_market_identity_expiry_and_mobile_alerts():
 def test_dates_and_closed_auctions():
     assert markets.arabic_date("٢٤ ديسمبر ٢٠٢٦") == date(2026, 12, 24)
     assert not markets.is_open("muqawil", markets.Offer("1", "مشروع", "", "", None, "موعد الترسية"), date.today())
+
+
+def test_public_feed_preserves_verification_time_and_refuses_stale_data():
+    import asyncio
+    import httpx
+    import pytest
+    con = connect(":memory:")
+    now = datetime(2026, 12, 11, 12, tzinfo=TZ)
+    at = now - timedelta(hours=1)
+    data = {"checked": at.isoformat(), "items": [
+        {"key": "12345678-1234-1234-1234-123456789012", "title": "إنشاء مبنى", "city": "جدة", "end": "2026-12-20"}]}
+    async def replay():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=data))) as client:
+            await markets.cached_muqawil(client, con, now)
+            await markets.cached_muqawil(client, con, now)
+            with pytest.raises(ValueError):
+                await markets.cached_muqawil(client, con, now + timedelta(days=3))
+    asyncio.run(replay())
+    result = markets.snapshot(con, now)
+    assert len(result["items"]) == 1
+    assert result["sources"][0]["checked"] == at.isoformat()
+    assert result["sources"][0]["via_local"]

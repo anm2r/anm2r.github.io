@@ -601,10 +601,10 @@ async function viewMarkets() {
   const data = await api("GET", "/api/markets");
   const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Riyadh", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
   const items = data.items.filter(item => !item.end || item.end >= today);
-  const warnings = data.sources.filter(s => s.error || !s.checked);
+  const warnings = data.sources.filter(s => s.error || s.via_local || !s.checked);
   $view.innerHTML = `<header class="page-heading"><h1>فرص المنصات</h1><a class="btn ghost" href="/all" data-link>منافسات اعتماد</a></header>
     <p>${esc(items.length)} فرصة متاحة</p>
-    ${warnings.map(s => `<p class="banner warn">${esc(s.name)} · ${s.checked ? "تعذر التحديث، آخر تحقق " + esc(s.checked.slice(0,10)) : "بانتظار أول رصد ناجح"}</p>`).join("")}
+    ${warnings.map(s => `<p class="banner warn">${esc(s.name)} · ${s.checked ? (s.via_local ? "آخر قراءة من الجهاز " : "تعذر التحديث، آخر تحقق ") + esc(new Date(s.checked).toLocaleString("ar-SA", {calendar:"gregory", timeZone:"Asia/Riyadh", dateStyle:"short", timeStyle:"short"})) : "بانتظار أول رصد ناجح"}</p>`).join("")}
     <div class="cards-grid">${items.map(t => `<article class="card summary-card" data-market-id="${esc(t.id)}">
       <h2>${esc(t.title)}</h2><p>${esc(t.city)}</p><p>${esc(t.kind)}${t.end ? ` · <time datetime="${esc(t.end)}">${esc(t.end)}</time>` : ""}</p>
       ${t.sources.map(s => `<a class="btn ghost" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">فتح في ${esc(s.name)}${s.name === "سقف" ? " · #" + esc(s.ref) : ""}</a>`).join(" ")}
