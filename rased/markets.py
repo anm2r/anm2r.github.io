@@ -313,9 +313,21 @@ async def cached_muqawil(client, con, now):
     return at
 
 
+async def collect_with_retry(client, source, today):
+    try:
+        return await collect(client, source, today)
+    except httpx.HTTPStatusError as error:
+        if error.response.status_code not in {502, 503, 504}:
+            raise
+    except (httpx.TimeoutException, httpx.NetworkError):
+        pass
+    await asyncio.sleep(2)
+    return await collect(client, source, today)
+
+
 async def scan(con, settings, notifier, public_url, now):
     async with httpx.AsyncClient(timeout=20, follow_redirects=True, verify=ssl.create_default_context()) as client:
-        results = await asyncio.gather(*(asyncio.wait_for(collect(client, src, now.date()), 100)
+        results = await asyncio.gather(*(asyncio.wait_for(collect_with_retry(client, src, now.date()), 120)
                                          for src in SOURCES), return_exceptions=True)
         if isinstance(results[0], Exception):
             try:
