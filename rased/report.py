@@ -78,6 +78,7 @@ def enrich(t: dict, s: dict, model, public_url: str, feedback: dict | None = Non
         **t,
         "main_activity": main_activity(_activity_id(t), t.get("activity")),
         "score": fit.score,
+        "priority": scoring.priority(t, s, fit, ref_time),
         "candidate": fit.candidate,
         "class_status": scoring.display_class_status(fit.class_status),
         "class_label": fit.class_label,

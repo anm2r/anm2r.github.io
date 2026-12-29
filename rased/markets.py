@@ -22,6 +22,8 @@ SOURCES = {
     "baten": ("باطن", "https://www.batengate.com/"),
     "furs": ("فُرَص", "https://furs.sa/ar/projects"),
     "saqf": ("سقف", "https://saqf.sa/opportunities"),
+    "manaqasa": ("مناقصة", "https://manaqasa.com/#projects"),
+    "forsah": ("فرصة", "https://forsah.sa/marketplace"),
     "contractor": ("مركز المقاول", "https://contractor.sa/tenders"),
 }
 MONTH = re.compile(r"(\d{1,2})\s+(" + "|".join(timeutil.AR_MONTHS) + r")\s+(\d{4})")
@@ -133,7 +135,8 @@ async def contractor_page(today):
     async with async_playwright() as pw:
         browser = await pw.chromium.launch()
         try:
-            page = await browser.new_page(locale="ar-SA")
+            context = await browser.new_context(locale="ar-SA", timezone_id="Asia/Riyadh")
+            page = await context.new_page()
             await page.goto(SOURCES["contractor"][1], wait_until="domcontentloaded")
             # The server initially renders an older search index. Wait for the live open filter.
             await page.get_by_role("button", name=re.compile(r"الحالة\s*متاحة")).wait_for()
@@ -161,7 +164,172 @@ async def furs_deadline(client, item):
     return item
 
 
+def manaqasa_rows(doc):
+    soup = BeautifulSoup(doc, "html.parser")
+    rows = {}
+    for card in soup.select('#projects a.pj[href^="/project/"]'):
+        url = urljoin(SOURCES["manaqasa"][1],card["href"])
+        key = parse_qs(urlsplit(url).query).get("id",[""])[0]
+        words = list(card.stripped_strings)
+        if not key.isdigit() or not card.h3 or "يستقبل عروض" not in words:
+            continue
+        title = clean(card.h3.get_text(" ",strip=True))
+        category, _, city = next((v for v in words[1:] if " · " in v),"").partition(" · ")
+        if title:
+            rows[key] = Offer(key,title,clean(city),url,None,"يستقبل عروض · الموعد غير معلن",clean(category))
+    if not rows:
+        raise ValueError("No verified Manaqasa projects")
+    return list(rows.values())
+
+
+async def manaqasa_page():
+    from playwright.async_api import async_playwright
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        try:
+            page = await browser.new_page(locale="ar-SA", timezone_id="Asia/Riyadh")
+            await page.goto(SOURCES["manaqasa"][1],wait_until="domcontentloaded",timeout=30000)
+            selector = "#projects a.pj"
+            await page.locator(selector).first.wait_for(timeout=18000)
+            show_all = page.locator("#pjsAll")
+            if await show_all.is_visible():
+                await show_all.click(timeout=6000)
+                await page.wait_for_timeout(1600)
+            for _ in range(30):
+                more = page.locator("#projects button.btn-more").first
+                if not await more.is_visible() or await more.is_disabled():
+                    break
+                count = await page.locator(selector).count()
+                await more.click(timeout=4000)
+                await page.wait_for_function("n=>document.querySelectorAll('#projects a.pj').length>n",arg=count,timeout=8000)
+                await page.wait_for_timeout(1000)
+            return manaqasa_rows(await page.content())
+        finally:
+            await browser.close()
+
+
+def forsah_rows(doc, today):
+    soup = BeautifulSoup(doc, "html.parser")
+    rows = {}
+    for card in soup.select('a[href^="/marketplace/"]'):
+        key = card["href"].split("/")[-1]
+        if not re.fullmatch(r"[0-9a-fA-F-]{36}", key):
+            continue
+        if not card.select_one('[opportunity-status="متاحة"]'):
+            continue
+        title = card.select_one("h6")
+        info = [clean(node.get_text(" ",strip=True)) for node in card.select(".MuiTypography-paragraph3Light")]
+        info = [v for v in info if v]
+        bid = card.select_one(".tile__bidding")
+        if not title or not bid or len(info)<2:
+            raise ValueError("Incomplete Forsah card")
+        when = bid.get_text(" ", strip=True)
+        phase = "التأهيل" if "تأهيل" in when else "التقديم"
+        match = re.match(r"(\d+)\s*يوم", when)
+        end = today + timedelta(days=int(match[1])) if match else None
+        kind = "موعد " + phase + " التقريبي" if end else "متاحة · تحقق من موعد " + phase
+        rows[key] = Offer(key, clean(title.get_text(" ",strip=True)), info[1],
+                          SOURCES["forsah"][1]+"/"+key, end, kind, info[0])
+    if not rows:
+        raise ValueError("No verified active Forsah cards")
+    return rows
+
+
+def forsah_detail(row, text, today=None):
+    def field(label):
+        m = re.search(r"(?:^|\n)" + label + r"\s*\n([^\n]+)", text)
+        return m[1].strip() if m else ""
+    today = today or timeutil.now().date()
+    def event(label):
+        raw = field(label)
+        full = arabic_date(raw)
+        if full or not raw:
+            return full
+        same = arabic_date(f"{raw} {today.year}")
+        if same and same < today and today.month==12 and same.month==1:
+            return same.replace(year=today.year+1)
+        return same
+    close = event("تاريخ الإغلاق")
+    qualify = event("تاريخ [إا]غلاق التأهيل")
+    city = clean(field("مواقع التسليم")) or row.city
+    kind = "آخر موعد للتقديم" if close else row.kind
+    if close and qualify:
+        kind = f"التأهيل {qualify.isoformat()} · إغلاق التقديم"
+    clock = re.search(r"تاريخ الإغلاق\s*\n[^\n]+\n(\d{1,2}:\d{2}\s*[صم])",text)
+    if clock and close:
+        kind += " · " + clock[1]
+    duration = clean(field("مدة التسليم"))
+    category = row.description.split(" · مدة التسليم")[0]
+    if duration:
+        category += " · مدة التسليم " + duration
+    return replace(row,city=city,end=close or row.end,kind=kind,description=category)
+
+
+async def enrich_forsah(context, rows, today=None):
+    queue = list(reversed(rows))
+    async def read():
+        tab = await context.new_page()
+        try:
+            while queue:
+                key = queue.pop()
+                try:
+                    await tab.goto(rows[key].url, wait_until="domcontentloaded",timeout=15000)
+                    await tab.get_by_text("تاريخ الإغلاق", exact=True).first.wait_for(timeout=6500)
+                    rows[key] = forsah_detail(rows[key], await tab.locator("body").inner_text(),today)
+                except Exception as exc:
+                    log.info("Forsah detail pending: %s",type(exc).__name__)
+                await asyncio.sleep(0.4)
+        finally:
+            await tab.close()
+    try:
+        await asyncio.wait_for(asyncio.gather(read(),read()),timeout=160)
+    except asyncio.TimeoutError:
+        log.info("Forsah detail time budget reached")
+    return list(rows.values())
+
+
+async def forsah_page(today):
+    from playwright.async_api import async_playwright
+    async with async_playwright() as pw:
+        browser = await pw.chromium.launch()
+        try:
+            context = await browser.new_context(locale="ar-SA", timezone_id="Asia/Riyadh")
+            page = await context.new_page()
+            await page.goto(SOURCES["forsah"][1], wait_until="domcontentloaded", timeout=35000)
+            selector = 'a[href^="/marketplace/"]'
+            await page.locator(selector).first.wait_for(timeout=20000)
+            deny = page.get_by_role("button", name="Deny", exact=True)
+            if await deny.count():
+                await deny.first.click(timeout=3000)
+            active = page.locator("label").filter(has_text=re.compile("^متاحة$")).first
+            if not await active.locator('input').is_checked():
+                await active.click(timeout=6000)
+                await page.wait_for_timeout(1800)
+            rows = {}
+            for _ in range(40):
+                await page.locator(selector).first.wait_for(timeout=12000)
+                batch = forsah_rows(await page.content(), today)
+                if set(batch) <= rows.keys():
+                    raise ValueError("Repeated Forsah page")
+                rows.update(batch)
+                nxt = page.locator('button[aria-label="الصفحة التالية"]').last
+                if not await nxt.count() or await nxt.is_disabled() or "disabled" in (await nxt.get_attribute("class") or ""):
+                    return await enrich_forsah(page.context, rows,today)
+                first = await page.locator(selector).first.get_attribute("href")
+                await nxt.click(timeout=5000)
+                await page.wait_for_function("([s,old])=>document.querySelector(s)?.getAttribute('href') && document.querySelector(s).getAttribute('href')!==old",
+                                             arg=[selector, first],timeout=12000)
+                await page.wait_for_timeout(400)
+            raise ValueError("Forsah listing exceeded safety limit")
+        finally:
+            await browser.close()
+
+
 async def collect(client, source, today):
+    if source == "manaqasa":
+        return await manaqasa_page()
+    if source == "forsah":
+        return await forsah_page(today)
     if source == "contractor":
         return await contractor_page(today)
     base = SOURCES[source][1]
@@ -201,7 +369,7 @@ def normalized(value):
 
 
 def is_open(source, item, today):
-    return item.end >= today if item.end else source == "furs" and item.kind == "الموعد غير معلن"
+    return item.end >= today if item.end else source in {"forsah","manaqasa"} or (source == "furs" and item.kind == "الموعد غير معلن")
 
 
 def description_terms(text):
@@ -211,7 +379,7 @@ def description_terms(text):
 def identity(con, source, item):
     # An identical generic heading alone can belong to different buyers.
     desc = normalized(clean(item.description))
-    if len(desc.split()) >= 7 and item.city:
+    if source not in {"forsah","manaqasa"} and len(desc.split()) >= 7 and item.city:
         terms = description_terms(desc)
         for row in con.execute("SELECT group_id,description FROM market_offers WHERE title=? AND city=?",
                                (item.title, item.city)):
@@ -258,9 +426,12 @@ def snapshot(con, now=None):
     groups = {}
     for row in con.execute("""SELECT * FROM market_offers WHERE active=1 AND (end_date='' OR end_date>=?)
             ORDER BY first_seen DESC, end_date,source,source_key""", (now.date().isoformat(),)):
+        checked = kv_get(con, "market-ok-"+row["source"])
+        if not checked or now - datetime.fromisoformat(checked) > timedelta(hours=48):
+            continue
         item = groups.setdefault(row["group_id"], dict(id=row["group_id"], title=row["title"], city=row["city"],
                                      end=row["end_date"], kind=row["kind"], sources=[]))
-        item["sources"].append(dict(name=SOURCES[row["source"]][0], url=row["url"], ref=row["source_key"]))
+        item["sources"].append(dict(category=row["description"] if row["source"] in {"forsah","manaqasa"} else "", name=SOURCES[row["source"]][0], url=row["url"], ref=row["source_key"]))
     return dict(items=list(groups.values()), sources=[
         dict(name=name, checked=kv_get(con, "market-ok-" + src), via_local=bool(kv_get(con, "market-relay-" + src)), error=bool(kv_get(con, "market-error-" + src)))
         for src, (name, _) in SOURCES.items()])
@@ -330,16 +501,21 @@ async def collect_with_retry(client, source, today):
 
 
 async def scan(con, settings, notifier, public_url, now):
-    async with httpx.AsyncClient(timeout=20, follow_redirects=True, verify=ssl.create_default_context()) as client:
-        results = await asyncio.gather(*(asyncio.wait_for(collect_with_retry(client, src, now.date()), 120)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(25,connect=15), follow_redirects=True, verify=ssl.create_default_context()) as client:
+        results = await asyncio.gather(*(asyncio.wait_for(collect_with_retry(client, src, now.date()), 215 if src == 'forsah' else 120)
                                          for src in SOURCES), return_exceptions=True)
         if isinstance(results[0], Exception):
             try:
                 checked = await cached_muqawil(client, con, now)
+                if now - checked <= timedelta(hours=24):
+                    results[0] = None
                 log.info("Muqawil public feed verified at %s", checked)
             except (ValueError, KeyError, TypeError, httpx.HTTPError) as error:
                 log.warning("Muqawil public feed unavailable: %s", type(error).__name__)
     for source, result in zip(SOURCES, results):
+        if result is None:
+            kv_set(con, "market-error-" + source, None)
+            continue
         if isinstance(result, BaseException):
             kv_set(con, "market-error-" + source, type(result).__name__)
             log.warning("Marketplace %s failed: %s", source, type(result).__name__)
@@ -348,4 +524,21 @@ async def scan(con, settings, notifier, public_url, now):
         kv_set(con, "market-relay-" + source, False)
         log.info("Marketplace %s: %d observed, %d open", source, len(result),
                  sum(is_open(source, i, now.date()) for i in result))
+    monitor_sources(con, settings, notifier, public_url, now)
     send_new(con, settings, notifier, public_url, now)
+
+
+def monitor_sources(con, settings, notifier, public_url, now):
+    for src, (name, _) in SOURCES.items():
+        key = "market-failures-" + src
+        failed = bool(kv_get(con, "market-error-" + src))
+        failures = (kv_get(con,key) or 0) + 1 if failed else 0
+        kv_set(con, key, failures)
+        if not failed:
+            kv_set(con, key+"-notified", False)
+        elif settings.get("alerts_enabled") and failures >= max(1,settings.get("market_failure_limit",3)) and not kv_get(con,key+"-notified"):
+            ch = notifier.short_alert(settings, "تعذر تحديث " + name,
+                f"فشلت {failures} جولات متتالية. تحقق من وقت آخر قراءة قبل الاعتماد على النتائج.",
+                public_url.rstrip("/")+"/markets/", "health-"+src)
+            if ch:
+                kv_set(con, key+"-notified", True)

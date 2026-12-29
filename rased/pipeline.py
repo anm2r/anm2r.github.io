@@ -30,42 +30,42 @@ def _fmt_change(c: dict) -> str:
     return f"تغيّر شرط التصنيف: {c['old'] or '—'} ← {c['new'] or '—'}"
 
 
-def _reminder_stage(days: int | None) -> tuple[str, str] | None:
-    """مرحلة التذكير: بعد 3 أيام أو أقل، ثم غدًا، ثم اليوم — كلٌّ مرة واحدة."""
-    if days is None or days < 0:
-        return None
-    if days == 0:
-        return "d0", "يُغلق التقديم اليوم"
-    if days == 1:
-        return "d1", "يُغلق التقديم غدًا"
-    if days <= 3:
-        return "d3", f"يُغلق التقديم خلال {days} أيام"
-    return None
+def reminder_events(t, now):
+    end = timeutil.from_iso(t["deadline"])
+    if not end or end <= now:
+        return
+    hours = (end - now).total_seconds() / 3600
+    for limit, stage, label in [(3, "h3", "3 ساعات"), (24, "d1", "24 ساعة"),
+                                (72, "d3", "3 أيام"), (168, "d7", "7 أيام")]:
+        if hours <= limit:
+            if (end.date()-now.date()).days == 1:
+                label += " (غدًا)"
+            yield f"reminder:{stage}:{t['deadline']}", f"يغلق التقديم خلال {label} أو أقل", end
+            break
+    enquiry = timeutil.from_iso(t["last_enquiry"])
+    if enquiry and 0 < (enquiry - now).total_seconds() <= 48 * 3600:
+        yield f"enquiry:48:{t['last_enquiry']}", "تنتهي الاستفسارات خلال 48 ساعة أو أقل", enquiry
 
 
-def deadline_reminders(con: sqlite3.Connection, s: dict, notifier, public_url: str, run_id) -> list[dict]:
-    """تذكير بالمنافسات التي «سأتقدم لها» قبل إغلاقها."""
+def deadline_reminders(con, s, notifier, public_url, run_id):
+    """Notify at the first scan inside a window, never replay earlier stages."""
     from .rounds import applying_refs
-    refs = applying_refs(con)
-    if not refs:
-        return []
     sent, now = [], timeutil.now()
-    q = ",".join("?" * len(refs))
-    for t in con.execute(f"SELECT * FROM tenders WHERE ref IN ({q})", tuple(refs)).fetchall():
-        dl = timeutil.from_iso(t["deadline"])
-        if not dl or dl < now:
+    for ref in applying_refs(con) - set(s.get("muted_tenders", [])):
+        t = con.execute("SELECT * FROM tenders WHERE ref=?", (ref,)).fetchone()
+        if not t:
             continue
-        stage = _reminder_stage(timeutil.days_left(dl, now))
-        fp = f"reminder:{stage[0]}:{t['deadline']}" if stage else ""   # تمديد الموعد يعيد التذكيرات
-        if not stage or _alerted(con, t["ref"], fp):
-            continue
-        ch = notifier.short_alert(s, f"تذكير — {stage[1]}: {t['name'][:70]}",
-                                  f"{t['agency']}\nآخر موعد: {timeutil.deadline_label(dl, now)}",
-                                  f"{public_url}/t/{t['ref']}", f"r-{t['ref']}")
-        if ch:
-            con.execute("INSERT INTO alerts(ref,kind,fingerprint,sent_at,channels,run_id) VALUES(?,?,?,?,?,?)",
-                        (t["ref"], "reminder", fp, timeutil.iso(now), ",".join(ch), run_id))
-            sent.append({"ref": t["ref"], "kind": "reminder", "channels": ch})
+        for fp, title, at in reminder_events(t, now):
+            if _alerted(con, ref, fp):
+                continue
+            kind = fp.split(":")[0]
+            label = timeutil.ar_datetime(at)
+            ch = notifier.short_alert(s, f"{title} | {t['name'][:65]}",
+                                      f"{t['agency']} · {label}", f"{public_url}/t/{ref}", f"{kind}-{ref}")
+            if ch:
+                con.execute("INSERT INTO alerts(ref,kind,fingerprint,sent_at,channels,run_id) VALUES(?,?,?,?,?,?)",
+                            (ref, kind, fp, timeutil.iso(now), ",".join(ch), run_id))
+                sent.append({"ref": ref, "kind": kind, "channels": ch})
     return sent
 
 
@@ -82,17 +82,26 @@ def after_round(con: sqlite3.Connection, s: dict, res: RoundResult, notifier, pu
     now = timeutil.iso(timeutil.now())
 
     # 1) فرصة جديدة عالية الملاءمة
+    muted = set(s.get("muted_tenders", []))
     for ref in res.new_refs:
+        if ref in muted:
+            continue
         t = row_to_dict(con.execute("SELECT * FROM tenders WHERE ref=?", (ref,)).fetchone())
         fit = scoring.evaluate(t, s, model)
-        if not fit.candidate or fit.score < s["alert_min_score"]:
+        priority = scoring.priority(t, s, fit)
+        if s.get("smart_alerts"):
+            if fit.score < s["alert_min_score"] or not priority["eligible"] or (priority["score"] < 90 and not (fit.candidate and scoring.is_makkah(t))):
+                continue
+        elif not fit.candidate or fit.score < s["alert_min_score"]:
             continue
         fp = fingerprint(t)
         if _alerted(con, ref, fp):
             continue
         dl = timeutil.deadline_label(timeutil.from_iso(t["deadline"]))
-        body = f"{t['agency']}\n{fit.class_label}\nآخر موعد: {dl}"
-        ch = notifier.short_alert(s, f"فرصة مناسبة ({fit.score}): {t['name'][:70]}", body,
+        duration = t.get("contract_duration") or "قيد الجلب"
+        body = f"مدة التنفيذ {duration} · {t['agency']}\n{fit.class_label}\nآخر موعد: {dl}"
+        metric = f"أولوية {priority['score']}" if s.get("smart_alerts") else f"ملاءمة {fit.score}"
+        ch = notifier.short_alert(s, f"فرصة مناسبة ({metric}): {t['name'][:70]}", body,
                                   f"{public_url}/t/{ref}", f"t-{ref}")
         if ch:
             con.execute("INSERT INTO alerts(ref,kind,fingerprint,sent_at,channels,run_id) VALUES(?,?,?,?,?,?)",
@@ -105,6 +114,8 @@ def after_round(con: sqlite3.Connection, s: dict, res: RoundResult, notifier, pu
         for c in res.changes:
             by_ref.setdefault(c["ref"], []).append(c)
         for ref, cs in by_ref.items():
+            if ref in muted:
+                continue
             t = row_to_dict(con.execute("SELECT * FROM tenders WHERE ref=?", (ref,)).fetchone())
             fp = fingerprint(t)
             if _alerted(con, ref, fp):

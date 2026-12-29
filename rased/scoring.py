@@ -225,3 +225,40 @@ def evaluate(t: dict, s: dict, model: Model | None = None, ref_time=None) -> Fit
 def display_class_status(status: str) -> str:
     """حالة التصنيف للعرض: «مطلوب» واحدة سواء كان متوفرًا لديك أم لا (لا يُكشف ما تحمله)."""
     return "required" if status in ("ok", "blocked") else status
+
+
+def priority(t, s, fit, ref_time=None):
+    """Optional evidence-based ranking. Never infer capacity from booklet fees."""
+    now = ref_time or timeutil.now()
+    deadline = t.get("deadline")
+    if isinstance(deadline, str):
+        deadline = timeutil.parse_etimad(deadline)
+    acts = [t.get("activity")] + list(t.get("activities") or [])
+    factors = []
+    def add(label, weight, value):
+        if value is not None:
+            factors.append((label, weight, float(value)))
+    matched = any(contains(a, k) for a in acts if a for k in s["preferred_activities"])
+    keyword = any(contains(t.get("name"), k) for k in s["preferred_keywords"])
+    add("النشاط", 25, (0.8 * matched + 0.2 * keyword) if any(acts) else None)
+    if t.get("regions") or t.get("cities") or t.get("place_details"):
+        city = any(contains(c, p) for c in t.get("cities") or [] for p in s["preferred_cities"])
+        add("الموقع", 20, 1 if city else 0.8 if is_makkah(t) else 0)
+    if s.get("experience_terms"):
+        add("الخبرة", 15, any(contains(t.get("name"), k) for k in s["experience_terms"]))
+    if s.get("max_project_value") and t.get("estimated_value"):
+        add("القدرة المالية", 15, float(t["estimated_value"]) <= s["max_project_value"])
+    m = re.fullmatch(r"(\d+)\s*(يوم|شهر|سنة|أسبوع)", t.get("contract_duration") or "")
+    if m and s.get("max_contract_days"):
+        days = int(m[1]) * {"يوم":1, "شهر":30, "سنة":365, "أسبوع":7}[m[2]]
+        add("المدة", 10, days <= s["max_contract_days"])
+    if deadline:
+        add("وقت الإعداد", 10, min(1, max(0,(deadline-now).total_seconds()/86400/max(1,s["min_days_left"]))))
+    add("التفضيلات", 5, fit.score / 100)
+    coverage = sum(x[1] for x in factors)
+    score = round(100 * sum(w*v for _,w,v in factors) / coverage)
+    excluded = any(contains(t.get("name"), k) for k in s["excluded_keywords"])
+    eligible = bool(deadline and deadline > now and fit.class_status in ("ok", "not_required")
+                    and matched and not excluded and fit.candidate)
+    return dict(score=score, coverage=coverage, eligible=eligible,
+                review=fit.class_status == "unknown" or not deadline or not any(acts))

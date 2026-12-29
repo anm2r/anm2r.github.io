@@ -353,3 +353,31 @@ th, td { text-align: right; padding: 6px 4px; border-bottom: 1px solid var(--lin
 .tender-key-facts b { font-size:19px; }
 .tender-key-facts .execution-duration { background:var(--brand); border-color:var(--brand); color:var(--brand-ink); }
 .execution-duration span { color:inherit; }
+
+.overview{display:grid;grid-template-columns:repeat(4,1fr);background:#103c38;border-radius:16px;overflow:hidden;margin:0 0 14px;padding:8px;gap:2px}
+.overview button{display:grid;gap:2px;text-align:center;color:#d0e9e3;background:none;border:1px solid transparent;padding:10px 2px;cursor:pointer;border-radius:12px;font:inherit;font-size:13px}
+.overview button strong{color:white;font-size:26px;line-height:1.25;font-variant-numeric:tabular-nums}
+.overview button[aria-pressed=true]{background:#1b5951;border-color:#448679;color:white}
+.overview button:last-child strong{color:#ffdf9d}
+.extra-fields{grid-column:1/-1;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:9px}
+.extra-fields label,.extra-fields select,.filter-tools,.list-controls>*{min-width:0;max-width:100%}
+.extra-fields select{width:100%;text-overflow:ellipsis}
+.card-tools{position:relative;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+.card-tools button,.month button{font:inherit;font-size:13px;background:var(--bg);color:var(--brand);border:1px solid var(--line);padding:6px 9px;border-radius:9px;cursor:pointer}
+.card-tools button[aria-pressed=true],.month button[aria-pressed=true]{background:var(--brand);color:var(--brand-ink)}
+.card-tools small{font-size:11px;color:var(--muted);margin-inline-start:auto}
+.report-health ` * .card-tools,main:not(:has(#tenderResults)) .card-tools,.dense :is(.summary-place,.summary-labels,.countdown,.summary-facts .deadline-summary){display:none}
+.dense .summary-facts{padding:6px 10px}.dense .summary-card h3 .title{font-size:15px}
+.dense .summary-facts strong{font-size:14px}.dense .summary-foot .details-link{padding:2px 8px;background:transparent;color:var(--brand)}
+.load-more{margin:18px auto;display:block;max-width:350px}
+.inspector{border:1px solid var(--line);border-radius:18px;background:var(--card);color:var(--ink);max-width:740px;width:94vw;padding:16px;max-height:86vh}
+.inspector::backdrop{background:#09272188}
+.inspector h2{margin:0}.inspector td{min-width:132px;white-space:normal;vertical-align:top}
+.month{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:5px;text-align:center;margin-block:14px}
+.month button{display:grid;padding:5px 0;font-weight:700}.month button:disabled{opacity:.5;cursor:default}
+.month small{font-weight:400}.quick b{align-self:center}
+.health{padding:10px 0;font-size:13px;color:var(--muted)}.health summary{cursor:pointer;color:var(--brand);font-weight:700}
+.offer-end{background:var(--bg);padding:10px;border-radius:10px;margin-top:auto;font-size:14px}
+.sources button b{margin-inline-start:4px}
+@media(max-width:980px){.extra-fields{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:540px){.overview{padding:4px}.overview button{font-size:11px}.overview button strong{font-size:21px}.quick button{font-size:12px;padding:7px 6px}.filter-panel{padding:10px}.sources button{min-width:21%}.filter-tools .extra-fields select{font-size:14px}.card-tools small{font-size:10px}}

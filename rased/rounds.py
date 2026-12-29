@@ -257,6 +257,7 @@ async def run_round(con: sqlite3.Connection, src: Source, s: dict, *, slot_date:
         if areas:
             area_name = AREAS.get(areas[0]) if len(areas) == 1 else None
             got, total = 0, None
+            sweep_refs = set()
             sweep_complete = False
             for spage in range(1, s["sweep_max_pages"] + 1):
                 _progress(con, run_id, "المسح الشامل", spage,
@@ -267,13 +268,19 @@ async def run_round(con: sqlite3.Connection, src: Source, s: dict, *, slot_date:
                 if not items:
                     sweep_complete = total is None or got >= total
                     break
-                got += len(items)
+                before = len(sweep_refs)
                 for raw in items:
                     it = normalize_item(raw)
+                    if it["ref"]:
+                        sweep_refs.add(it["ref"])
                     dl = timeutil.parse_etimad(it["deadline"])
                     if not it["ref"] or (dl is not None and dl < started):
                         continue        # «نشطة» في اعتماد أحيانًا رغم انقضاء موعدها
                     seen.setdefault(it["ref"], {**it, "_raw": raw, "_area": area_name, "_sweep": True})
+                got = len(sweep_refs)
+                if got == before:
+                    log.warning("المسح الشامل أعاد صفحة مكررة")
+                    break
                 if total is not None and got >= total:
                     sweep_complete = True
                     break
@@ -308,8 +315,8 @@ async def run_round(con: sqlite3.Connection, src: Source, s: dict, *, slot_date:
                 deadline = timeutil.iso(timeutil.parse_etimad(it["deadline"]))
                 if old["deadline"] and deadline and deadline != old["deadline"]:
                     changed_deadlines[ref] = old["deadline"]
-                con.execute("UPDATE tenders SET last_seen_at=?, deadline=COALESCE(?, deadline) WHERE ref=?",
-                            (at, deadline, ref))
+                con.execute("UPDATE tenders SET last_seen_at=?, deadline=COALESCE(?, deadline), last_enquiry=COALESCE(?,last_enquiry) WHERE ref=?",
+                            (at, deadline, timeutil.iso(timeutil.parse_etimad(it["last_enquiry"])), ref))
                 if not old["details_ok"]:
                     need_details.append((ref, it["id_str"]))
 
@@ -322,10 +329,11 @@ async def run_round(con: sqlite3.Connection, src: Source, s: dict, *, slot_date:
         budget_end = clock() + timedelta(minutes=s["round_details_minutes"])
         failed_details, _ = await _read_details(con, src, mine, at, budget_end, clock,
                                                 lambda d, n: _progress(con, run_id, "التفاصيل", d, n))
-        deferred = backlog_count(con, at)
 
         # ---------- 3ب) مدة العقد وقيمة الكراسة لما اكتُشف في هذه الجولة
         await _read_basic(con, src, [r for r, _ in mine], budget_end, clock)
+
+        deferred = backlog_count(con, at)
 
         # ---------- 4) المنافسات التي أتابعها: تغير الموعد أو شرط التصنيف
         _progress(con, run_id, "المتابَعة")
@@ -337,6 +345,9 @@ async def run_round(con: sqlite3.Connection, src: Source, s: dict, *, slot_date:
                 item = seen.get(ref, {}).get("_raw") or await src.by_ref(ref)
                 if item:
                     nd = timeutil.iso(timeutil.parse_etimad(item.get("lastOfferPresentationDate")))
+                    enquiry = timeutil.iso(timeutil.parse_etimad(item.get("lastEnqueriesDate")))
+                    if enquiry:
+                        con.execute("UPDATE tenders SET last_enquiry=? WHERE ref=?", (enquiry,ref))
                     previous = changed_deadlines.get(ref, old["deadline"])
                     if nd and previous and nd != previous:
                         res.changes.append(_record_change(con, ref, "deadline", previous, nd, at, run_id))

@@ -41,6 +41,12 @@ DEFAULTS: dict = {
 
     # ---------------- قواعد التنبيه بعد الجولات
     "alerts_enabled": True,
+    "smart_alerts": True,
+    "muted_tenders": [],
+    "market_failure_limit": 3,
+    "experience_terms": [],
+    "max_project_value": 0,
+    "max_contract_days": 0,
     "alert_min_score": 75,                      # «عالية الملاءمة»
     "alert_on_followed_changes": True,          # تغيّر التصنيف أو موعد الإغلاق لمنافسة أتابعها
     "alert_after_final_round": False,           # جولة 18:00 يتبعها التقرير مباشرة

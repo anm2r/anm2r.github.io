@@ -398,15 +398,22 @@ function summaryCard(t) {
     <h3><a class="title" href="${title}" data-link>${esc(t.name)}</a></h3>
     <p class="summary-place"><span class="nav-icon place-icon" aria-hidden="true"></span>${esc(t.place || "الموقع غير محدد")}</p>
     <div class="summary-labels">
+      ${t.priority?.eligible&&t.priority.score>=90?`<span class="tag">أولوية ${t.priority.score} / 100</span>`:""}
       ${isNewToday(t) ? `<span class="tag new-tag">جديدة اليوم</span>` : ""}
       ${STATIC_MODE && state.feedback?.[String(t.ref)] ? `<span class="tag">${esc({ fits: "تناسبني", not_fit: "لا تناسبني", applying: "سأتقدم لها" }[state.feedback[String(t.ref)].d] || "")}</span>` : ""}
       <span class="pill ${esc(t.class_status)}">${esc(t.class_label)}</span>
       ${t.decision_label ? `<span class="tag">${esc(t.decision_label)}</span>` : ""}
     </div>
+    ${visited.set.has(t.ref)?'<small class="muted">سبق الاطلاع</small>':""}
     <div class="summary-facts">
       <div class="booklet-price"><span class="muted">قيمة الكراسة</span><strong>${esc(priceLabel(t.booklet_price, t.basic_ok))}</strong></div>
       <div class="duration" title="مدة التنفيذ أو العقد الواردة في إعلان اعتماد"><span class="muted">مدة التنفيذ</span><strong>${esc(durationLabel(t))}</strong></div>
       <div class="deadline-summary"><span class="muted">آخر موعد للتقديم</span><strong>${esc(t.deadline_display || "غير متاح")}</strong></div>
+    </div>
+    <div class="card-tools">
+      <button data-save="${esc(t.ref)}" aria-pressed="${saved.set.has(t.ref)}">${saved.set.has(t.ref)?"محفوظة ✓":"حفظ"}</button>
+      <button data-compare="${esc(t.ref)}" aria-pressed="${comparing.has(t.ref)}">${comparing.has(t.ref)?"محددة ✓":"+ مقارنة"}</button>
+      <small>${t.last_enquiry?"الاستفسارات · "+dateOnly(t.last_enquiry):""}</small>
     </div>
     <div class="summary-foot">
       ${countdown(t.deadline)}
@@ -433,9 +440,12 @@ function detailCard(t) {
 </div>
     ${countdown(t.deadline, true)}
     <div class="facts">
+      <div><span>آخر استفسار</span><b>${dateOnly(t.last_enquiry)}</b></div>
+      <div><span>نوع المنافسة</span><b>${esc(t.ttype||"—")}</b></div>
       <div><span>تاريخ النشر</span><b class="ltr">${esc(dt(t.published_at, false))}</b></div>
       <div><span>تاريخ ووقت فتح العروض</span><b class="ltr">${esc(dt(t.opening))}</b></div>
     </div>
+    ${t.priority?`<details class="health"><summary>${t.priority.review?"تحتاج تحققًا":t.priority.eligible?"الأولوية المقترحة "+t.priority.score+" / 100":"خارج قائمة الأولوية"} · تغطية المعايير ${t.priority.coverage}%</summary><p>تحتسب الأولوية من المعايير المتاحة فقط. لا تفترض خبرة أو قدرة مالية أو مدة مناسبة دون بيانات. راجع شروط الإعلان قبل التقديم.</p></details>`:""}
     <div class="kv">المكان: <b>${esc(t.place)}</b><br>
       الرقم المرجعي: <b class="ltr">${esc(t.ref)}</b></div>
     <div class="actions">
@@ -605,6 +615,7 @@ const searchKey = (value) => clean(value).toLowerCase().normalize("NFKC")
 
 const listPreferences = new Map();
 const sortTenders = {
+  priority:(a,b)=>Number(!!b.priority?.eligible)-Number(!!a.priority?.eligible)||(b.priority?.score||0)-(a.priority?.score||0)||b.score-a.score,
   // الأحدث رصدًا: ما اكتشفه الراصد في آخر جولة أولًا (حتى لو نُشر في اعتماد قبل أيام)
   found: (a, b) => (b.first_seen_at || "").localeCompare(a.first_seen_at || "")
     || (b.published_at || "").localeCompare(a.published_at || ""),
@@ -615,18 +626,108 @@ const sortTenders = {
 
 async function viewMarkets() {
   setTab("all");
-  const data = await api("GET", "/api/markets");
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Riyadh", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
-  const items = data.items.filter(item => !item.end || item.end >= today);
-  const warnings = data.sources.filter(s => s.error || s.via_local || !s.checked);
-  $view.innerHTML = `<header class="page-heading"><h1>فرص المنصات</h1><a class="btn ghost" href="/all" data-link>منافسات اعتماد</a></header>
-    <p>${esc(items.length)} فرصة متاحة</p>
-    ${warnings.map(s => `<p class="banner warn">${esc(s.name)} · ${s.checked ? (s.via_local ? "آخر قراءة من الجهاز " : "تعذر التحديث، آخر تحقق ") + esc(new Date(s.checked).toLocaleString("ar-SA", {calendar:"gregory", timeZone:"Asia/Riyadh", dateStyle:"short", timeStyle:"short"})) : "بانتظار أول رصد ناجح"}</p>`).join("")}
-    <div class="cards-grid">${items.map(t => `<article class="card summary-card" data-market-id="${esc(t.id)}">
-      <h2>${esc(t.title)}</h2><p>${esc(t.city)}</p><p>${esc(t.kind)}${t.end ? ` · <time datetime="${esc(t.end)}">${esc(t.end)}</time>` : ""}</p>
-      ${t.sources.map(s => `<a class="btn ghost" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">فتح في ${esc(s.name)}${s.name === "سقف" ? " · #" + esc(s.ref) : ""}</a>`).join(" ")}
-    </article>`).join("")}</div>${items.length ? "" : '<p class="empty card">لا توجد فرص مفتوحة في آخر رصد.</p>'}`;
+  const data = await api("GET","/api/markets");
+  const today=todayRiyadh();
+  const sources=data.sources;
+  const items=data.items.filter(t=>!t.end||t.end>=today);
+  const stale=s=>!s.checked||Date.now()-Date.parse(s.checked)>48*3600000;
+  const status=s=>stale(s)?"قراءة قديمة":s.error?"تأخر التحديث":s.via_local?"فحص محلي":"آخر قراءة";
+  const names=["فرصة","مناقصة",...sources.map(s=>s.name).filter(n=>!["فرصة","مناقصة"].includes(n))];
+  const options=names.map(name=>[name,items.filter(t=>t.sources.some(s=>s.name===name)).length]);
+  let current=state.marketSource||"";
+  $view.innerHTML=`<header class="page-heading list-heading"><h1>فرص المنصات</h1><a class="btn" href="/all" data-link>منافسات اعتماد ←</a></header>
+  <section class="filter-panel"><label>ابحث في المنصات السبع<input type="search" id="marketQ" placeholder="المشروع، المدينة، النشاط أو المرجع"></label>
+  <div class="quick sources">${[["",items.length],...options].map(([n,c])=>`<button data-source="${esc(n)}">${esc(n||"الكل")} <b>${c}</b></button>`).join("")}</div>
+  <details class="health"><summary>حالة المصادر · ${sources.filter(s=>!stale(s)&&!s.error).length} من ${sources.length} بقراءة حديثة</summary>
+  ${sources.map(s=>`<p>${esc(s.name)} · ${status(s)} <b dir="ltr">${dt(s.checked)}</b>${s.cloudChecked?` · السحابة <b dir="ltr">${dt(s.cloudChecked)}</b>`:""}</p>`).join("")}</details></section>
+  <p class="muted" id="marketCount"></p><div id="offers" class="cards-grid"></div>`;
+  const q=document.getElementById("marketQ");
+  q.value=state.marketQuery||"";
+  function draw(){
+    state.marketSource=current;state.marketQuery=q.value;
+    document.querySelectorAll("[data-source]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.source===current)));
+    const terms=searchKey(q.value).split(/\s+/);
+    const result=items.filter(t=>(!current||t.sources.some(s=>s.name===current))&&terms.every(w=>searchKey([t.title,t.city,...t.sources.flatMap(s=>[s.ref,s.name,s.category])].join(" ")).includes(w)));
+    document.getElementById("marketCount").textContent=result.length+" فرصة · المواعيد بتوقيت مكة";
+    document.getElementById("offers").innerHTML=result.map(t=>`<article class="card summary-card" data-market-id="${esc(t.id)}">
+    <div class="summary-head"><b class="score-tag">${t.sources.map(s=>esc(s.name)).join(" · ")}</b><span class="meta">${esc(t.city||"الموقع غير مذكور")}</span></div>
+    <h3>${esc(t.title)}</h3><span class="muted">${esc(t.sources[0].category||"")}</span>
+    <div class="offer-end">${esc(t.kind)} <b dir="ltr">${esc(t.end||"")}</b></div>
+    ${t.sources.map(s=>`<a class="btn outline" href="${esc(s.url)}" target="_blank" rel="noopener noreferrer">فتح في ${esc(s.name)}${s.name==="سقف"?" · #"+esc(s.ref):""} ←</a>`).join("")}</article>`).join("")||'<div class="empty card">لا توجد نتائج مطابقة.</div>';
+  }
+  document.querySelectorAll("[data-source]").forEach(b=>b.onclick=()=>{current=b.dataset.source;draw()});
+  q.oninput=draw;
+  draw();
 }
+
+
+function storedSet(key) {
+  let set;
+  try { set = new Set(JSON.parse(localStorage.getItem(key)||"[]")); } catch { set = new Set(); }
+  return {set, toggle(ref,force) {
+    if(force||!set.has(ref))set.add(ref);else set.delete(ref);
+    try { localStorage.setItem(key,JSON.stringify([...set])); } catch {}
+  }};
+}
+const saved=storedSet("rased_saved_v1"), visited=storedSet("rased_read_v1"), comparing=new Set();
+const dateOnly = val => val ? new Date(val).toLocaleDateString("ar-EG-u-nu-latn",{timeZone:"Asia/Riyadh",day:"numeric",month:"short",year:"numeric"}) : "غير معلن";
+function durationDays(t){
+ const m=/^(\d+)\s*(يوم|شهر|سنة|أسبوع)$/.exec(t.contract_duration||"");
+ return m ? Number(m[1])*({يوم:1,شهر:30,سنة:365,أسبوع:7}[m[2]]) : null;
+}
+function board(items){
+ const now=Date.now(), today=todayRiyadh();
+ const counters=[["all","المفتوحة",items.length],["new","جديدة اليوم",items.filter(t=>t.first_seen_at?.startsWith(today)).length],
+ ["week","تغلق بأسبوع",items.filter(t=>Date.parse(t.deadline)>now&&Date.parse(t.deadline)-now<=604800000).length],
+ ["top","أولوية عالية",items.filter(t=>t.priority?.eligible&&t.priority.score>=90).length]];
+ return `<div class="overview">${counters.map(([k,l,n])=>`<button data-scope="${k}"><strong>${n}</strong>${l}</button>`).join("")}</div>`;
+}
+function extras(items){
+ const choices=(id,label,values)=>`<label>${label}<select data-opt="${id}"><option value="">الكل</option>${values.map(([v,l])=>`<option value="${esc(v)}">${esc(l)}</option>`).join("")}</select></label>`;
+ const vals=k=>[...new Set(items.map(t=>t[k]).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"ar")).map(x=>[x,x]);
+ return `<div class="extra-fields">
+ ${choices("price","قيمة الكراسة",[["free","مجانية"],["low","حتى 500 ريال"],["medium","501–1500 ريال"],["high","أكثر من 1500 ريال"],["unknown","غير مذكورة"]])}
+ ${choices("length","مدة التنفيذ التقريبية",[["short","حتى 90 يومًا"],["year","91 يومًا إلى سنة"],["long","أكثر من سنة"],["unknown","غير متاحة"]])}
+ ${choices("ttype","نوع المنافسة",vals("ttype"))}${choices("agency","الجهة",vals("agency"))}
+ </div>`;
+}
+function matchExtra(t,opts){
+ const n=durationDays(t),p=t.booklet_price;
+ return (!opts.ttype||opts.ttype===t.ttype)&&(!opts.agency||opts.agency===t.agency)
+ &&(!opts.price||({free:p===0&&!!t.basic_ok,low:p>0&&p<=500,medium:p>500&&p<=1500,high:p>1500,unknown:p==null||(!t.basic_ok&&p===0)})[opts.price])
+ &&(!opts.length||({short:n!=null&&n<=90,year:n>90&&n<=365,long:n>365,unknown:n==null})[opts.length]);
+}
+function panelModal(title,content){
+ const dlg=document.createElement("dialog");
+ dlg.className="inspector";
+ dlg.innerHTML=`<div class="page-heading"><h2>${esc(title)}</h2><button class="text-btn" data-dismiss>إغلاق ×</button></div>${content}`;
+ document.body.append(dlg);dlg.querySelector("[data-dismiss]").onclick=()=>dlg.close();
+ dlg.addEventListener("close",()=>dlg.remove());
+ dlg.addEventListener("click",e=>{if(e.target.closest("a[data-link]"))dlg.close()});
+ dlg.showModal();return dlg;
+}
+function compare(items){
+ const rows=items.filter(t=>comparing.has(t.ref));
+ if(rows.length<2)return toast("اختر منافستين أو ثلاثًا من البطاقات للمقارنة");
+ const cols=[["المنافسة",t=>t.name],["الجهة",t=>t.agency],["المكان",t=>t.place],["الملاءمة",t=>t.score+" / 100"],["مدة التنفيذ",durationLabel],["الكراسة",t=>priceLabel(t.booklet_price,t.basic_ok)],["الاستفسارات",t=>dateOnly(t.last_enquiry)],["التقديم",t=>t.deadline_display],["التصنيف",t=>t.class_label]];
+ panelModal("مقارنة المنافسات",`<div style="overflow:auto"><table>${cols.map(([name,f])=>`<tr><th>${name}</th>${rows.map(t=>`<td>${esc(f(t))}</td>`).join("")}</tr>`).join("")}</table></div>`);
+}
+function calendar(items){
+ const dlg=panelModal("تقويم المنافسات",'<div id="cal"></div>'),cal=dlg.querySelector("#cal");
+ let month=todayRiyadh().slice(0,7),type="deadline";
+ function draw(){
+ const [y,m]=month.split("-").map(Number),first=new Date(Date.UTC(y,m-1,1)),total=new Date(Date.UTC(y,m,0)).getUTCDate();
+ const events=items.filter(t=>t[type]?.startsWith(month));
+ cal.innerHTML=`<div class="quick"><button data-m="-1">السابق</button><b>${first.toLocaleDateString("ar-EG-u-nu-latn",{month:"long",year:"numeric",timeZone:"UTC"})}</b><button data-m="1">التالي</button><select aria-label="الموعد"><option value="deadline">تقديم العروض</option><option value="last_enquiry">الاستفسارات</option></select></div><div class="month">${["ح","ن","ث","ر","خ","ج","س"].map(x=>`<b>${x}</b>`).join("")}${"<i></i>".repeat(first.getUTCDay())}${Array.from({length:total},(_,i)=>{
+ const date=month+"-"+String(i+1).padStart(2,"0"),n=events.filter(t=>t[type].startsWith(date)).length;
+ return `<button data-day="${date}" ${n?"":"disabled"}>${i+1}<small>${n||" "}</small></button>`}).join("")}</div><div id="dayList">اختر يومًا لعرض المنافسات المطابقة.</div>`;
+ const select=cal.querySelector("select"); select.value=type;select.onchange=()=>{type=select.value;draw()};
+ cal.querySelectorAll("[data-m]").forEach(b=>b.onclick=()=>{month=new Date(Date.UTC(y,m-1+Number(b.dataset.m),1)).toISOString().slice(0,7);draw()});
+ cal.querySelectorAll("[data-day]").forEach(b=>b.onclick=()=>{cal.querySelectorAll("[data-day]").forEach(x=>x.setAttribute("aria-pressed",String(x===b)));cal.querySelector("#dayList").innerHTML=events.filter(t=>t[type].startsWith(b.dataset.day)).map(t=>`<p><a data-link href="/t/${esc(t.ref)}">${esc(t.name)}</a></p>`).join("")});
+ }
+ draw();
+}
+
 
 async function viewList(view, title, empty) {
   setTab(view);
@@ -643,7 +744,12 @@ async function viewList(view, title, empty) {
   }
   const prefs = listPreferences.get(view) || { query: "", sort: view === "candidates" ? "score" : view === "applying" ? "deadline" : "recent" };
   listPreferences.set(view, prefs);
-  $view.innerHTML = `<header class="page-heading list-heading"><h1>${esc(title)}</h1>${view === "all" ? '<a class="btn ghost" data-link href="/markets">المنصات الخمس ←</a>' : ""}</header>${scanBanner()}
+  prefs.opts ||= {};
+  const allItems = new Map(r.items.map(t=>[t.ref,t]));
+  for(const ref of comparing)if(!allItems.has(ref))comparing.delete(ref);
+  let displayed = [];
+  $view.innerHTML = `<header class="page-heading list-heading"><h1>${esc(title)}</h1>${view === "all" ? '<a class="btn ghost" data-link href="/markets">فرص المنصات ←</a>' : ""}</header>${scanBanner()}
+    ${view==="all"?board(r.items):""}
     <section class="filter-panel" aria-label="البحث والفرز">
       <div class="list-controls">
         <label class="search-field" for="tenderSearch">بحث في المنافسات
@@ -653,15 +759,21 @@ async function viewList(view, title, empty) {
           <div class="filters" id="listFilters"></div>
           <label for="sortTenders">الترتيب
             <select id="sortTenders">
-              <option value="recent">الأحدث نشرًا</option><option value="found">الأحدث رصدًا</option><option value="deadline">الأقرب إغلاقًا</option><option value="score">الأعلى ملاءمة</option>
+              <option value="priority">الأولوية المقترحة</option><option value="recent">الأحدث نشرًا</option><option value="found">الأحدث رصدًا</option><option value="deadline">الأقرب إغلاقًا</option><option value="score">الأعلى ملاءمة</option>
             </select>
           </label>
+          ${extras(r.items)}
         </div>
       </div>
       <div class="quick" role="group" aria-label="تصفية سريعة">
-        <button type="button" data-scope="all">الكل</button>
+        ${view==="all"?"":`<button type="button" data-scope="all">الكل</button>
         <button type="button" data-scope="new">جديدة اليوم</button>
-        <button type="button" data-scope="week">تغلق خلال أسبوع</button>
+        <button type="button" data-scope="week">تغلق خلال أسبوع</button>`}
+        <button data-scope="saved">المحفوظة</button>
+        <button data-scope="unread">لم أفتحها</button>
+        <button id="dates">التقويم</button>
+        <button id="compact">مختصر</button>
+        <button id="compare">مقارنة</button>
       </div>
       <div class="filter-summary">
         <p id="resultCount" role="status"></p>
@@ -679,6 +791,37 @@ async function viewList(view, title, empty) {
   const count = document.getElementById("resultCount");
   const results = document.getElementById("tenderResults");
   sort.value = prefs.sort;
+  const compareBtn=document.getElementById("compare");
+  const compact=document.getElementById("compact");
+  function density(){results.classList.toggle("dense",!!prefs.dense);compact.textContent=prefs.dense?"مفصّل":"مختصر"}
+  compact.onclick=()=>{prefs.dense=!prefs.dense;density()};
+  density();
+  document.getElementById("dates").onclick=()=>calendar(displayed);
+  compareBtn.onclick=()=>compare(r.items);
+  const extraInputs=[...tools.querySelectorAll("[data-opt]")];
+  extraInputs.forEach(el=>{el.value=prefs.opts[el.dataset.opt]||"";el.onchange=()=>{prefs.opts[el.dataset.opt]=el.value;renderResults()}});
+  results.onclick=e=>{
+    const btn=e.target.closest("[data-save],[data-compare]");
+    if(!btn)return;
+    if(btn.dataset.save){
+      saved.toggle(btn.dataset.save);
+      if(prefs.scope==="saved"){renderResults();return}
+      btn.textContent=saved.set.has(btn.dataset.save)?"محفوظة ✓":"حفظ";
+      btn.setAttribute("aria-pressed",String(saved.set.has(btn.dataset.save)));
+    }else{
+      const ref=btn.dataset.compare;
+      if(comparing.has(ref)) comparing.delete(ref);
+      else if(comparing.size>=3)return toast("الحد الأقصى للمقارنة ثلاث منافسات");
+      else comparing.add(ref);
+      btn.setAttribute("aria-pressed",String(comparing.has(ref)));
+      btn.textContent=comparing.has(ref)?"محددة ✓":"+ مقارنة";
+      updateCompare();
+    }
+  };
+  function updateCompare(){
+    const n=[...comparing].filter(k=>allItems.has(k)).length;
+    compareBtn.textContent=n?"مقارنة ("+n+")":"مقارنة";
+  }
   function toggleTools(open) {
     tools.classList.toggle("expanded", open);
     toggle.setAttribute("aria-expanded", String(open));
@@ -699,19 +842,35 @@ async function viewList(view, title, empty) {
     const now = Date.now();
     const today = todayRiyadh();
     const inScope = t => {
+      if(prefs.scope==="saved")return saved.set.has(t.ref);
+      if(prefs.scope==="unread")return !visited.set.has(t.ref);
+      if(prefs.scope==="top")return t.priority?.eligible&&t.priority.score>=90;
       if (prefs.scope === "new") return t.first_seen_at?.slice(0,10) === today;
       const remaining = Date.parse(t.deadline) - now;
       return prefs.scope !== "week" || (remaining > 0 && remaining <= 7 * 86400000);
     };
     const query = searchKey(prefs.query);
-    const filtered = byCat(r.items).filter(inScope).filter(t => !query || [t.name, t.agency, t.ref].some(value => searchKey(value).includes(query)));
-    filtered.sort(sortTenders[prefs.sort]);
-    const narrowed = prefs.scope !== "all" || !!query || filtersActive();
+    const filtered = byCat(r.items).filter(t=>matchExtra(t,prefs.opts)).filter(inScope).filter(t => !query || [t.name, t.agency, t.ref].some(value => searchKey(value).includes(query)));
+    filtered.sort(sortTenders[prefs.scope==="top" ? "priority" : prefs.sort]);
+    displayed=filtered;updateCompare();
+    const extraCount=Object.values(prefs.opts).filter(Boolean).length;
+    const narrowed = !!extraCount || prefs.scope !== "all" || !!query || filtersActive();
     count.textContent = `${filtered.length} منافسة${narrowed ? " تطابق الاختيارات" : ""}${r.count > r.items.length ? ` · البحث ضمن ${r.items.length} من ${r.count}` : ""}`;
     reset.hidden = !narrowed;
-    const activeFilters = Number(state.act !== ALL) + Number(state.place !== ALL);
+    const activeFilters = extraCount + Number(state.act !== ALL) + Number(state.place !== ALL);
     toggle.textContent = activeFilters ? `الفرز والفلاتر (${activeFilters})` : "الفرز والفلاتر";
-    results.innerHTML = list(filtered, narrowed && r.items.length ? "لا توجد منافسات تطابق البحث والفلاتر." : empty);
+    results.innerHTML = list(filtered.slice(0,30), narrowed && r.items.length ? "لا توجد منافسات تطابق البحث والفلاتر." : empty);
+    let shown=30;
+    const more=document.createElement("button");
+    more.className="btn outline load-more";
+    function next(){
+      more.remove();
+      if(shown>=filtered.length)return;
+      more.textContent="عرض المزيد · تبقى "+(filtered.length-shown);
+      results.append(more);
+    }
+    more.onclick=()=>{results.querySelector(".cards-grid").insertAdjacentHTML("beforeend",filtered.slice(shown,shown+30).map(summaryCard).join(""));shown+=30;next()};
+    next();
   }
   function renderFilters() { filters.innerHTML = catBar(r.items); }
   input.addEventListener("input", () => { prefs.query = input.value; renderResults(); });
@@ -725,6 +884,7 @@ async function viewList(view, title, empty) {
   reset.addEventListener("click", () => {
     resetFilters();
     prefs.scope = "all";
+    prefs.opts={};extraInputs.forEach(el=>el.value="");
     prefs.query = input.value = "";
     renderFilters();
     renderResults();
@@ -815,6 +975,7 @@ async function wirePhoneRate(t) {
 async function viewTender(ref) {
   setTab(null);
   const t = await api("GET", "/api/tenders/" + encodeURIComponent(ref));
+  visited.toggle(t.ref,true);
   if (STATIC_MODE) {
     $view.innerHTML = `${detailCard(t)}${phoneRateBox(t)}
       <div class="card tender-reasons"><h2>لماذا هذه الدرجة؟</h2><div class="kv">${(t.fit_reasons || []).map(esc).join("<br>") || "—"}</div></div>`;

@@ -136,7 +136,7 @@ def create_app(infra: Infra | None = None, con=None, notifier=None) -> FastAPI:
     def _public_card(t: dict) -> dict:
         keep = ["ref", "name", "agency", "branch", "activity", "ttype", "booklet_price", "published_at", "deadline",
                 "last_enquiry", "opening", "regions", "cities", "place", "activities", "classification",
-                "class_required", "class_status", "class_label", "score", "candidate", "fit_reasons",
+                "class_required", "class_status", "class_label", "score", "priority", "candidate", "fit_reasons",
                 "deadline_label", "days_left", "is_makkah", "etimad_url", "decision", "decision_label",
                 "first_seen_at", "details_ok", "category", "category_label", "contract_duration", "basic_ok", "main_activity"]
         return {k: t.get(k) for k in keep} | {
