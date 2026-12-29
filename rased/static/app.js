@@ -423,14 +423,16 @@ function detailCard(t) {
     <div class="meta">${t.ttype ? `<span class="ttype">${esc(t.ttype)}</span> ` : ""}${esc(t.agency || "جهة غير محددة")}
       · ملاءمة ${esc(t.score)}${dec}</div>
     <h1 class="title">${esc(t.name)}</h1>
+    <div class="facts tender-key-facts">
+      <div class="execution-duration"><span>مدة التنفيذ</span><b>${esc(dur)}</b></div>
+      <div><span>قيمة الكراسة</span><b>${esc(priceLabel(t.booklet_price, t.basic_ok))}</b></div>
+    </div>
     <div class="activity"><span>النشاط</span> ${esc(actOf(t))}${t.activity ? ` <small>— ${esc(t.activity)}</small>` : ""}</div>
     <div class="pill ${esc(t.class_status)}">${esc(t.class_label)}</div>
     <div class="pill deadline">آخر موعد لتقديم العروض: ${esc(t.deadline_display || "موعد التقديم غير متاح")}
 </div>
     ${countdown(t.deadline, true)}
     <div class="facts">
-      <div><span>قيمة الكراسة</span><b>${esc(priceLabel(t.booklet_price, t.basic_ok))}</b></div>
-      <div><span>مدة التنفيذ حسب إعلان اعتماد</span><b>${esc(dur)}</b></div>
       <div><span>تاريخ النشر</span><b class="ltr">${esc(dt(t.published_at, false))}</b></div>
       <div><span>تاريخ ووقت فتح العروض</span><b class="ltr">${esc(dt(t.opening))}</b></div>
     </div>

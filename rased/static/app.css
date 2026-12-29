@@ -346,3 +346,10 @@ th, td { text-align: right; padding: 6px 4px; border-bottom: 1px solid var(--lin
   .summary-foot .details-link { font-size:13px; padding:8px; }
 }
 @media(max-width:359px){ .summary-foot .countdown-label { display:none; } }
+
+.tender-key-facts { margin:14px 0; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.tender-key-facts > div { padding:10px 12px; overflow-wrap:anywhere; }
+.tender-key-facts span { font-size:14px; font-weight:600; }
+.tender-key-facts b { font-size:19px; }
+.tender-key-facts .execution-duration { background:var(--brand); border-color:var(--brand); color:var(--brand-ink); }
+.execution-duration span { color:inherit; }

@@ -6,7 +6,7 @@ name: rased
 on:
   push:
     branches: [main]
-    paths: ['rased/markets.py']
+    paths: ['rased/markets.py', 'rased/static/**']
   schedule:
     # GitHub لا يضمن وقت التشغيل المجدول: قد يتأخر عند الضغط أو يُسقَط كليًا (حدث فعلًا مع موعد 10:03).
     # لذلك يُوقَظ الراصد مرتين كل ساعة (‎:17 و‎:47) من 9:17 حتى 18:47 بتوقيت مكة، وهو يقرر بنفسه:
