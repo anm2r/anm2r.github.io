@@ -282,7 +282,11 @@ def send_new(con, settings, notifier, public_url, now):
     if not ids:
         return
     tag = hashlib.sha256("".join(r[0] for r in ids).encode()).hexdigest()[:20]
-    channels = notifier.short_alert({**settings, "alert_email_when_no_push": False},
+    # تنبيهات المنصات على الجوال فقط في التشغيل السحابي.
+    mobile = {**settings, "alert_email_when_no_push": False}
+    if settings.get("mobile_only"):
+        mobile["telegram_enabled"] = False
+    channels = notifier.short_alert(mobile,
                                     f"فرص المنصات الجديدة ({len(ids)})", pending[0][1],
                                     public_url.rstrip("/") + "/markets/", "markets-" + tag)
     con.executemany("UPDATE market_alerts SET pending=? WHERE group_id=?", [(0 if channels else 1, i) for (i,) in ids])

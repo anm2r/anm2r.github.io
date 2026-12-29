@@ -108,6 +108,8 @@ def get_all(con: sqlite3.Connection) -> dict:
         if r["key"] in DEFAULTS:
             out[r["key"]] = json.loads(r["value"])
     out.update(env_overrides())
+    if os.getenv("RASED_MOBILE_ONLY") == "1":
+        out.update(mobile_only=True, alert_email_when_no_push=False, telegram_enabled=False, email_to="")
     return out
 
 

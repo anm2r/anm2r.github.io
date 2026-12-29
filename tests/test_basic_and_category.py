@@ -50,3 +50,9 @@ def test_main_activity_from_etimad_id(aid, name, expected):
 def test_primary_activity_wins_over_extra_activities():
     t = {"activity": "تجارة الأثاث المنزلي", "name": "أثاث", "activities": ["مقاولات عامة للمباني"]}
     assert category(t) == "supply"
+
+
+def test_execution_duration_preferred_to_contract():
+    row = '<li class="list-group-item"><div class="etd-item-title">{}</div><div class="etd-item-info">{}</div></li>'
+    doc = row.format("مدة تنفيذ المشروع:", "90 يوم") + row.format("مدة العقد", "6 شهر")
+    assert parse_basic_info(doc).contract_duration == "90 يوم"

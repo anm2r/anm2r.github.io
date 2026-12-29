@@ -182,10 +182,10 @@ _PRIO_SQL = (f"(CASE WHEN COALESCE(regions,'') LIKE '%مكة%' THEN 0 ELSE 1 END
 def backlog_count(con, at: str | None = None) -> int:
     """منافسات مفتوحة لم تكتمل تفاصيلها (التصنيف أو مدة العقد)."""
     at = at or timeutil.iso(timeutil.now())
-    rows = con.execute(f"SELECT ref, details_ok FROM tenders WHERE (details_ok=0 OR COALESCE(basic_ok,0)=0) AND {_OPEN}",
+    rows = con.execute(f"SELECT ref, details_ok, basic_ok FROM tenders WHERE (details_ok=0 OR COALESCE(basic_ok,0)=0) AND {_OPEN}",
                        (at,)).fetchall()
     # ما تعذرت تفاصيله 3 مرات لا يُحسب متأخرًا (لن يُعاد)
-    return sum(1 for r in rows if r["details_ok"] or not _gave_up(con, r["ref"]))
+    return sum(1 for r in rows if not r["basic_ok"] or r["details_ok"] or not _gave_up(con, r["ref"]))
 
 
 async def enrich_backlog(con, src: Source, budget_minutes: float, should_stop=None, clock=timeutil.now) -> dict:
@@ -198,7 +198,7 @@ async def enrich_backlog(con, src: Source, budget_minutes: float, should_stop=No
         (at,)) if not _gave_up(con, r["ref"], clock().date().isoformat())]
     _, d1 = await _read_details(con, src, rel, at, end, clock, should_stop=should_stop)
     basic = [r["ref"] for r in con.execute(
-        f"SELECT ref FROM tenders WHERE COALESCE(basic_ok,0)=0 AND details_ok=1 AND {_OPEN} "
+        f"SELECT ref FROM tenders WHERE COALESCE(basic_ok,0)=0 AND {_OPEN} "
         f"ORDER BY {_PRIO_SQL}", (at,))]
     d2 = await _read_basic(con, src, basic, end, clock, should_stop=should_stop)
     left = backlog_count(con, at)

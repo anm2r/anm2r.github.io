@@ -147,7 +147,7 @@ def create_app(infra: Infra | None = None, con=None, notifier=None) -> FastAPI:
     def get_report(d: str | None = None, _=Depends(session)):
         s = settings_mod.get_all(con)
         day = date.fromisoformat(d) if d else timeutil.now().date()
-        sent = con.execute("SELECT * FROM reports WHERE kind='daily' AND report_date=? AND sent_at IS NOT NULL "
+        sent = con.execute("SELECT * FROM reports WHERE kind='daily' AND report_date=? AND (sent_at IS NOT NULL OR channels IN ('ntfy','push','push,ntfy')) "
                            "ORDER BY id DESC LIMIT 1", (day.isoformat(),)).fetchone()
         cutoff = timeutil.from_iso(sent["cutoff"]) if sent else None
         rep = report_mod.build(con, s, day, infra.public_url, cutoff)

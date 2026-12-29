@@ -182,9 +182,10 @@ def parse_basic_info(raw_html: str) -> BasicInfo:
         t = re.sub(r"\s+", " ", title)
         val_m = re.search(r'etd-item-info">(.*?)</div>', body, re.S)
         val = _text(val_m.group(1)) if val_m else ""
-        if t == "مدة العقد":
+        if t.rstrip(" :：") in ("مدة العقد", "مدة التنفيذ", "مدة تنفيذ العقد", "مدة تنفيذ المشروع", "مدة تنفيذ المنافسة"):
             found = True
-            info.contract_duration = val or None
+            if val and (not info.contract_duration or "تنفيذ" in t):
+                info.contract_duration = val
         elif t == "قيمة وثائق المنافسة":
             m = re.search(r"\d[\d,]*(?:\.\d+)?", val)
             if m:

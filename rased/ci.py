@@ -80,6 +80,7 @@ async def run_ci(infra: Infra, manual: bool, backlog_minutes: float, markets_onl
     from . import settings as settings_mod
 
     con = connect(infra.db_path)
+    os.environ["RASED_MOBILE_ONLY"] = "1"
     import_feedback(con)
     s = settings_mod.get_all(con)
     from .markets import scan

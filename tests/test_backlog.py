@@ -35,7 +35,7 @@ def test_round_does_not_read_backlog_details(con):
     assert res.ok
     # أول مسح شامل أضاف 12 منافسة قديمة؛ الجولة قرأت تفاصيل الجديدة فقط
     assert src.detail_calls == 1
-    assert _no_details(con) == 12 and backlog_count(con) >= 12
+    assert _no_details(con) == 12 and backlog_count(con, clock().isoformat()) >= 12
     assert kv_get(con, "round_progress") is None          # لا يبقى مؤشر تقدم بعد انتهاء الجولة
 
 

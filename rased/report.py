@@ -96,7 +96,7 @@ def enrich(t: dict, s: dict, model, public_url: str, feedback: dict | None = Non
 
 
 def _last_report_cutoff(con, before: datetime | None = None) -> datetime | None:
-    q = "SELECT cutoff FROM reports WHERE kind='daily' AND sent_at IS NOT NULL"
+    q = "SELECT cutoff FROM reports WHERE kind='daily' AND (sent_at IS NOT NULL OR channels IN ('ntfy','push','push,ntfy'))"
     args: tuple = ()
     if before:
         q += " AND cutoff < ?"

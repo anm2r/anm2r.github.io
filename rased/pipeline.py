@@ -120,7 +120,7 @@ def after_round(con: sqlite3.Connection, s: dict, res: RoundResult, notifier, pu
 
 
 def report_sent(con, d: date) -> bool:
-    return con.execute("SELECT 1 FROM reports WHERE kind='daily' AND report_date=? AND sent_at IS NOT NULL",
+    return con.execute("SELECT 1 FROM reports WHERE kind='daily' AND report_date=? AND (sent_at IS NOT NULL OR channels IN ('ntfy','push','push,ntfy'))",
                        (d.isoformat(),)).fetchone() is not None
 
 
@@ -129,30 +129,34 @@ def send_daily_report(con: sqlite3.Connection, s: dict, d: date, notifier, publi
     cutoff = cutoff or timeutil.now()
     rep = report_mod.build(con, s, d, public_url, cutoff)
     channels, err = [], None
-    try:
-        if rep.coverage == "failed":
-            subject, html, text = report_mod.render_failure(rep)
-        else:
+    mobile = s.get("mobile_only", False)
+    subject = rep.subject
+    if not mobile:
+        try:
+            if rep.coverage == "failed":
+                subject, html, text = report_mod.render_failure(rep)
+            else:
+                subject = rep.subject
+                html, text = report_mod.render_email(rep, s)
+            if kind == "test":
+                subject = "[تجريبي] " + subject
+            notifier.email(s, subject, html, text)
+            channels.append("email")
+        except Exception as e:  # noqa: BLE001
+            err = f"{type(e).__name__}: {e}"
+            log.error("تعذر إرسال التقرير: %s", err)
             subject = rep.subject
-            html, text = report_mod.render_email(rep, s)
-        if kind == "test":
-            subject = "[تجريبي] " + subject
-        notifier.email(s, subject, html, text)
-        channels.append("email")
-    except Exception as e:  # noqa: BLE001
-        err = f"{type(e).__name__}: {e}"
-        log.error("تعذر إرسال التقرير: %s", err)
-        subject = rep.subject
-    if kind == "daily" and not kv_get(con, f"report_notice:{d.isoformat()}"):
-        # إشعار الجوال بالتقرير مرة واحدة لليوم حتى لو أُعيدت محاولة البريد
+    if (kind == "daily" and not kv_get(con, f"report_notice:{d.isoformat()}")) or (mobile and kind == "test"):
         title = "تعذر الرصد اليوم" if rep.coverage == "failed" else \
             f"تقرير اليوم: {len(rep.new)} جديدة، {len(rep.candidates)} مرشحة"
         body = report_mod.coverage_line(rep)
         pushed = notifier.push_report_notice(s, title, body, f"{public_url}/today")
-        if pushed:
-            kv_set(con, f"report_notice:{d.isoformat()}", timeutil.iso(timeutil.now()))
+        if pushed and kind == "daily":
+            kv_set(con, f"report_notice:{d.isoformat()}", timeutil.iso(cutoff))
         channels += pushed
-    sent_ok = "email" in channels          # التقرير لا يُعد مُرسلًا إلا بوصول البريد (القناة الأساسية)
+    sent_ok = bool(channels) if mobile else "email" in channels
+    if mobile and not sent_ok:
+        err = "تعذّر إرسال إشعار الجوال"
     con.execute(
         """INSERT INTO reports(report_date,kind,coverage,window_from,cutoff,last_success,new_count,cand_count,subject,
                sent_at,channels,error) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""",

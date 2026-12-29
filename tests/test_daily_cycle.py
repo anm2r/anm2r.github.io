@@ -181,3 +181,21 @@ def test_report_sections_order_and_card_fields(con, infra, notifier):
     assert "ترميم مبنى مدرسة" in cand_part
     assert "/day/2026-11-28" in html                       # رابط القائمة الكاملة
     assert "منطقة الرياض: <b>1</b>" in html
+
+
+def test_hosted_mobile_only_and_retry(con, notifier, monkeypatch):
+    from rased import pipeline
+    monkeypatch.setenv("RASED_MOBILE_ONLY", "1")
+    s = settings.get_all(con)
+    assert not s["alert_email_when_no_push"] and not s["email_to"]
+    d = T(*SAT, 18).date()
+    monkeypatch.setattr(notifier, "push_report_notice", lambda *args: [])
+    pipeline.send_daily_report(con, s, d, notifier, "", T(*SAT, 18))
+    assert not pipeline.report_sent(con, d)
+    monkeypatch.setattr(notifier, "push_report_notice", lambda *args: ["ntfy"])
+    pipeline.send_daily_report(con, s, d, notifier, "", T(*SAT, 19))
+    assert pipeline.report_sent(con, d)
+    assert not notifier.emails
+    assert report_mod._last_report_cutoff(con) == T(*SAT, 19)
+    con.execute("UPDATE reports SET sent_at=NULL")
+    assert report_mod._last_report_cutoff(con) == T(*SAT, 19)

@@ -16,7 +16,8 @@ PW = "correct-horse-battery"
 
 
 @pytest.fixture
-def app(con, infra, notifier):
+def app(con, infra, notifier, monkeypatch):
+    monkeypatch.setattr("rased.timeutil.now", lambda: T(2026, 11, 28, 10))
     set_password(infra, PW)
     a = item("261100000201", name="صيانة مبنى بلدية الجموم", agency="بلدية الجموم", published=T(2026, 11, 28, 9))
     b = item("261100000202", name="صيانة مبنى بلدية الجموم الفرعية", agency="بلدية الجموم", published=T(2026, 11, 28, 9, 1))

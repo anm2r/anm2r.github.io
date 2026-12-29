@@ -8,6 +8,14 @@ from rased.rounds import run_round
 from .conftest import FakeSource, T, item, rel
 
 
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def alert_clock(monkeypatch):
+    monkeypatch.setattr("rased.timeutil.now", lambda: T(2026, 11, 28, 10))
+
+
 def go(con, src, clock_t, notifier, infra, final=False):
     s = settings.get_all(con)
     res = asyncio.run(run_round(con, src, s, clock=lambda: clock_t))

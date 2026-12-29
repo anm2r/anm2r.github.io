@@ -24,7 +24,7 @@ function staticPath(path) {
   if (p === "/api/tenders") return `/api/tenders-${u.searchParams.get("view") || "all"}.json`;
   const m = p.match(/^\/api\/tenders\/(.+)$/);
   if (m) return `/api/t/${m[1]}.json`;
-  if (p === "/api/report" && u.searchParams.get("d")) return null;   // الأيام السابقة غير مصدّرة
+  if (p === "/api/report" && u.searchParams.get("d")) return "/api/report.json";   // الأيام السابقة غير مصدّرة
   return p + ".json";
 }
 
@@ -375,6 +375,19 @@ function countdown(deadline, precise = false) {
   </div>`;
 }
 
+function durationLabel(t) {
+  const raw = String(t.contract_duration || "").trim();
+  if (!raw) return t.basic_ok ? "غير مذكورة" : "قيد الجلب";
+  const m = /^(\d+)\s*(يوم|شهر|سنة|أسبوع)$/.exec(raw);
+  if (!m) return raw;
+  const n = Number(m[1]);
+  const [one, two, few] = {
+    يوم: ["يوم واحد", "يومان", "أيام"], شهر: ["شهر واحد", "شهران", "أشهر"],
+    سنة: ["سنة واحدة", "سنتان", "سنوات"], أسبوع: ["أسبوع واحد", "أسبوعان", "أسابيع"]
+  }[m[2]];
+  return n === 1 ? one : n === 2 ? two : n + " " + (n >= 3 && n <= 10 ? few : m[2]);
+}
+
 function summaryCard(t) {
   const title = `/t/${encodeURIComponent(t.ref)}`;
   return `<article class="card summary-card">
@@ -391,7 +404,8 @@ function summaryCard(t) {
       ${t.decision_label ? `<span class="tag">${esc(t.decision_label)}</span>` : ""}
     </div>
     <div class="summary-facts">
-      <div class="booklet-price"><span class="muted">قيمة شراء الكراسة</span><strong>${esc(priceLabel(t.booklet_price, t.basic_ok))}</strong></div>
+      <div class="booklet-price"><span class="muted">قيمة الكراسة</span><strong>${esc(priceLabel(t.booklet_price, t.basic_ok))}</strong></div>
+      <div class="duration" title="مدة التنفيذ أو العقد الواردة في إعلان اعتماد"><span class="muted">مدة التنفيذ</span><strong>${esc(durationLabel(t))}</strong></div>
       <div class="deadline-summary"><span class="muted">آخر موعد للتقديم</span><strong>${esc(t.deadline_display || "غير متاح")}</strong></div>
     </div>
     <div class="summary-foot">
@@ -403,7 +417,7 @@ function summaryCard(t) {
 
 function detailCard(t) {
   const dec = `<span data-card-decision ${t.decision_label ? "" : "hidden"}> · <span class="tag">${esc(t.decision_label || "")}</span></span>`;
-  const dur = t.contract_duration || (t.basic_ok ? "غير محددة" : "لم تُقرأ بعد");
+  const dur = durationLabel(t);
   return `
   <article class="card tender-detail">
     <div class="meta">${t.ttype ? `<span class="ttype">${esc(t.ttype)}</span> ` : ""}${esc(t.agency || "جهة غير محددة")}
@@ -415,8 +429,8 @@ function detailCard(t) {
 </div>
     ${countdown(t.deadline, true)}
     <div class="facts">
-      <div><span>قيمة شراء الكراسة</span><b>${esc(priceLabel(t.booklet_price, t.basic_ok))}</b></div>
-      <div><span>مدة العقد</span><b>${esc(dur)}</b></div>
+      <div><span>قيمة الكراسة</span><b>${esc(priceLabel(t.booklet_price, t.basic_ok))}</b></div>
+      <div><span>مدة التنفيذ حسب إعلان اعتماد</span><b>${esc(dur)}</b></div>
       <div><span>تاريخ النشر</span><b class="ltr">${esc(dt(t.published_at, false))}</b></div>
       <div><span>تاريخ ووقت فتح العروض</span><b class="ltr">${esc(dt(t.opening))}</b></div>
     </div>
@@ -535,6 +549,7 @@ setInterval(tickCountdowns, 1000);
 async function viewToday(dayParam) {
   setTab(dayParam ? null : "today");
   const r = await api("GET", "/api/report" + (dayParam ? "?d=" + encodeURIComponent(dayParam) : ""));
+  if (dayParam && r.date !== dayParam) throw new Error("هذا التقرير غير متاح في النسخة الحالية");
   const cls = { full: "ok", partial: "warn", failed: "bad", in_progress: "info" }[r.coverage] || "info";
   const statusLine = r.coverage === "in_progress"
     ? `التقرير بعد الجولة الختامية عند ${r.schedule.at(-1)} بتوقيت مكة`
@@ -558,7 +573,7 @@ async function viewToday(dayParam) {
       <div><strong>${esc(statusTitle)}</strong><p>${esc(statusLine)}</p></div>
       <a href="/status" data-link>سجل الرصد <span aria-hidden="true">←</span></a>
     </section>
-    <p class="banner info">يعرض هذا التقرير المنافسات التي رُصدت ${fullMode ? "في هذا اليوم" : "اليوم"} فقط.
+    <p class="banner info">يشمل الملخص المنافسات الجديدة منذ آخر تقرير مُرسل، بما فيها ما رُصد بعد إرساله.
       <a href="/all" data-link>كل المنافسات المفتوحة المحفوظة ←</a></p>
     <div class="stats" aria-label="نتائج الرصد">
       <div class="stat"><span>فرص جديدة</span><b>${r.counts.new}</b></div>
@@ -626,7 +641,7 @@ async function viewList(view, title, empty) {
   }
   const prefs = listPreferences.get(view) || { query: "", sort: view === "candidates" ? "score" : view === "applying" ? "deadline" : "recent" };
   listPreferences.set(view, prefs);
-  $view.innerHTML = `<header class="page-heading"><h1>${esc(title)}</h1>${view === "all" ? '<a class="btn ghost" data-link href="/markets">فرص المنصات الخمس ←</a>' : ""}</header>${scanBanner()}
+  $view.innerHTML = `<header class="page-heading list-heading"><h1>${esc(title)}</h1>${view === "all" ? '<a class="btn ghost" data-link href="/markets">المنصات الخمس ←</a>' : ""}</header>${scanBanner()}
     <section class="filter-panel" aria-label="البحث والفرز">
       <div class="list-controls">
         <label class="search-field" for="tenderSearch">بحث في المنافسات
@@ -640,6 +655,11 @@ async function viewList(view, title, empty) {
             </select>
           </label>
         </div>
+      </div>
+      <div class="quick" role="group" aria-label="تصفية سريعة">
+        <button type="button" data-scope="all">الكل</button>
+        <button type="button" data-scope="new">جديدة اليوم</button>
+        <button type="button" data-scope="week">تغلق خلال أسبوع</button>
       </div>
       <div class="filter-summary">
         <p id="resultCount" role="status"></p>
@@ -666,11 +686,25 @@ async function viewList(view, title, empty) {
     prefs.expanded = toggle.getAttribute("aria-expanded") !== "true";
     toggleTools(prefs.expanded);
   });
+  const scopes = [...$view.querySelectorAll("[data-scope]")];
+  prefs.scope ||= "all";
+  for (const button of scopes) button.onclick = () => {
+    prefs.scope = button.dataset.scope;
+    renderResults();
+  };
   function renderResults() {
+    for (const b of scopes) b.setAttribute("aria-pressed", String(b.dataset.scope === prefs.scope));
+    const now = Date.now();
+    const today = todayRiyadh();
+    const inScope = t => {
+      if (prefs.scope === "new") return t.first_seen_at?.slice(0,10) === today;
+      const remaining = Date.parse(t.deadline) - now;
+      return prefs.scope !== "week" || (remaining > 0 && remaining <= 7 * 86400000);
+    };
     const query = searchKey(prefs.query);
-    const filtered = byCat(r.items).filter(t => !query || [t.name, t.agency, t.ref].some(value => searchKey(value).includes(query)));
+    const filtered = byCat(r.items).filter(inScope).filter(t => !query || [t.name, t.agency, t.ref].some(value => searchKey(value).includes(query)));
     filtered.sort(sortTenders[prefs.sort]);
-    const narrowed = !!query || filtersActive();
+    const narrowed = prefs.scope !== "all" || !!query || filtersActive();
     count.textContent = `${filtered.length} منافسة${narrowed ? " تطابق الاختيارات" : ""}${r.count > r.items.length ? ` · البحث ضمن ${r.items.length} من ${r.count}` : ""}`;
     reset.hidden = !narrowed;
     const activeFilters = Number(state.act !== ALL) + Number(state.place !== ALL);
@@ -688,6 +722,7 @@ async function viewList(view, title, empty) {
   });
   reset.addEventListener("click", () => {
     resetFilters();
+    prefs.scope = "all";
     prefs.query = input.value = "";
     renderFilters();
     renderResults();
@@ -925,7 +960,7 @@ async function viewStaticInfo() {
     <div class="card"><p>يعمل الراصد تلقائيًا على خوادم GitHub في 10:00 و12:00 و14:00 و16:00 و18:00 بتوقيت مكة،
       وتُحدَّث هذه الصفحة بعد كل جولة. لا يلزم أن يكون جهازك مفتوحًا.</p>
       <p>آخر تحديث للصفحة: <b>${esc(gen ? new Date(gen).toLocaleString("ar-SA-u-nu-latn", { timeZone: "Asia/Riyadh" }) : "—")}</b></p>
-      <p>التنبيهات تصل إلى تطبيق <b>ntfy</b> على جوالك.</p>
+      <p>ملخص اليوم والتنبيهات والتذكيرات عبر <b>ntfy</b> على جوالك فقط. البريد متوقف.</p>
       <p class="muted">بعد ربط الجوال أدناه: «رصد الآن» و«سأتقدم لها» من التطبيق مباشرة. التقييم التفصيلي وتعديل الإعدادات من الراصد على جهازك.</p>
       ${STATIC_MODE.actions_url ? `<a class="btn ghost" href="${esc(STATIC_MODE.actions_url)}" target="_blank" rel="noopener">سجل التشغيل على GitHub</a>` : ""}
     </div>
@@ -1169,7 +1204,7 @@ async function viewStatus() {
     <h2>آخر التقارير</h2>
     <div class="card" style="overflow-x:auto"><table><tr><th>التاريخ</th><th>التغطية</th><th>جديدة/مرشحة</th><th>الإرسال</th></tr>
     ${r.reports.map(x => `<tr><td>${esc(x.report_date)}${x.kind === "test" ? " (تجريبي)" : ""}</td><td>${{ full: "كاملة", partial: "جزئية", failed: "تعذر الرصد" }[x.coverage] || x.coverage}</td>
-      <td>${x.new_count}/${x.cand_count}</td><td class="muted">${x.sent_at ? "✔ " + esc(x.channels) : "✘ " + esc((x.error || "").slice(0, 100))}</td></tr>`).join("")}</table></div>`;
+      <td>${x.new_count}/${x.cand_count}</td><td class="muted">${x.channels?.includes("ntfy") || x.channels?.includes("push") ? "✔ إشعار الجوال" : x.sent_at ? "✔ " + esc(x.channels) : "✘ " + esc((x.error || "").slice(0, 100))}</td></tr>`).join("")}</table></div>`;
   document.getElementById("runNow").addEventListener("click", (e) => { e.target.disabled = true; startScan(); });
 }
 
@@ -1193,7 +1228,7 @@ async function route(keepScroll) {
     let m;
     if (p === "/login") { history.replaceState(null, "", "/"); return route(); }
     // الصفحة الرئيسية: كل المنافسات المفتوحة المحفوظة (لا تتصفّر مع بداية يوم جديد)
-    if (p === "/" || p === "/all") await viewList("all", "كل المنافسات المفتوحة", "لا توجد منافسات مفتوحة محفوظة بعد — اضغط «رصد الآن».");
+    if (p === "/" || p === "/all") await viewList("all", "المنافسات المفتوحة", "لا توجد منافسات مفتوحة محفوظة بعد — اضغط «رصد الآن».");
     else if (p === "/markets") await viewMarkets();
     else if (p === "/today") await viewToday();
     else if (p === "/makkah") await viewList("makkah", "فرص منطقة مكة المكرمة", "لا توجد فرص مفتوحة في منطقة مكة حاليًا.");
