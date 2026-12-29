@@ -143,7 +143,11 @@ def test_mobile_tender_search_sort_and_reset(server):
         page.locator("#resetListFilters").click()
         assert page.locator("#placeSel").input_value() == "__all__"
         cards.nth(1).locator(".details-link").click()
-        page.locator(".tender-detail .facts").wait_for()
+        duration = page.locator(".tender-key-facts .execution-duration")
+        duration.wait_for()
+        assert "مدة التنفيذ" in duration.inner_text()
+        assert duration.locator("b").inner_text().strip()
+        assert duration.bounding_box()["y"] < page.locator(".countdown-precise").bounding_box()["y"]
         browser.close()
 
 
