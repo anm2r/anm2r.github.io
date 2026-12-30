@@ -48,20 +48,32 @@ async def batch(con,src,limit=5):
                     raise ValueError("Unconfirmed empty page")
                 if items and total and len(items)<24 and (page-1)*24+len(items)<total:
                     raise ValueError("Incomplete results page")
-            except ValueError:
-                # تُحفظ المحاولة وينتقل الدور إلى سنة أخرى؛ بعد 3 محاولات تُسجَّل الصفحة ناقصة ويستمر الجمع
+            except (ValueError,RuntimeError) as exc:
+                if any(f"HTTP {c}" in str(exc) for c in (403,429,503)):
+                    raise                       # رفض عام: تتوقف الجولة
+                # صفحة يفشل فيها خادم اعتماد: تُقسَّم الفترة حتى يُعزل اليوم المعطوب، ثم يُسجَّل ويستمر الجمع
                 spot=f"{start}/{end}/{page}"
                 fails=state.setdefault("page_fails",{})
                 fails[spot]=fails.get(spot,0)+1
-                if fails[spot]>=3:
+                if "HTTP 400" in str(exc) or fails[spot]>=3:
                     del fails[spot]
-                    state.setdefault("skipped",[]).append(spot)
-                    if start>spans[i][0]:
-                        state["through"][i]=(start-timedelta(days=1)).isoformat()
-                        state["pages"][i]=1
+                    if page>1:
+                        state["totals"][i]-=state.get("window_total",[0]*5)[i]
+                    state["pages"][i]=1
+                    if start<end:
+                        widths[i]=max(1,((end-start).days+1)//2)
                     else:
-                        state["pages"][i]=0
+                        state.setdefault("skipped",[]).append(spot)
+                        widths[i]=7
+                        if start>spans[i][0]:
+                            state["through"][i]=(start-timedelta(days=1)).isoformat()
+                        else:
+                            state["pages"][i]=0
                 kv_set(con,key,state)
+                if "HTTP 400" not in str(exc) and isinstance(exc,RuntimeError):
+                    refused+=1
+                    if refused>=3:
+                        raise
                 continue
             if page==1 and total and total>192 and start<end:
                 widths[i]=max(1,widths[i]//2)
@@ -69,6 +81,7 @@ async def batch(con,src,limit=5):
                 continue
             if page==1:
                 state.setdefault("totals",[0]*5)[i]+=total or 0
+                state.setdefault("window_total",[0]*5)[i]=total or 0
             for x in items:
                 if x.get("isUGRP") or not wanted(x):
                     continue

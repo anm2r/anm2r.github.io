@@ -42,14 +42,39 @@ def test_dense_week_split_without_skipping(con):
 
 
 def test_bad_page_does_not_stop_the_archive(con):
-    """صفحة ناقصة دائمًا: لا توقف بقية السنوات، وتُسجَّل بعد 3 محاولات ثم يستمر الجمع قبلها."""
+    """يوم واحد معطوب في خادم اعتماد: يُعزل ويُسجَّل وحده، وتُقرأ بقية أيام الأسبوع وما قبله."""
+    from datetime import datetime
+    from urllib.parse import parse_qs
+    from rased.etimad import EtimadError
+    con.execute("delete from kv where key='history_makkah_v2'")
+    db.kv_set(con,"history_makkah_v2",dict(end="2026-12-31",i=0,pages=[1,0,0,0,0],pending=[[] for _ in range(5)]))
+    bad,read=datetime(2026,12,28),set()
+    class Source:
+        async def get(self,url):
+            q=parse_qs(url.split("?",1)[1])
+            lo,hi=(datetime.strptime(q[k][0],"%d/%m/%Y") for k in ("FromLastOfferPresentationDateString","ToLastOfferPresentationDateString"))
+            page=int(q["PageNumber"][0])
+            if lo<=bad<=hi and (lo==hi or page==2):
+                raise EtimadError("HTTP 400")
+            total=30 if lo<=bad<=hi else 5
+            if page*24>=total:
+                read.update(hi.date()-__import__("datetime").timedelta(days=d) for d in range((hi-lo).days+1))
+            return json.dumps({"data":[{"isUGRP":True}]*min(24,total-(page-1)*24),"totalCount":total})
+    asyncio.run(history_scan.batch(con,Source(),limit=60))
+    state=db.kv_get(con,"history_makkah_v2")
+    assert state["skipped"]==["2026-12-28/2026-12-28/1"]
+    days={d.isoformat() for d in read}
+    assert {"2026-12-31","2026-12-30","2026-12-29","2026-12-27","2026-12-26"}<=days and "2026-12-28" not in days
+    assert state["through"][0]<"2026-12-20"
+
+
+def test_incomplete_page_is_retried_then_isolated(con):
     class Source:
         async def get(self,url):
             return json.dumps({"data":[],"totalCount":50})
-    asyncio.run(history_scan.batch(con,Source(),limit=15))
+    asyncio.run(history_scan.batch(con,Source(),limit=45))         # 3 محاولات × (7←3←1 أيام) × 5 سنوات
     state=db.kv_get(con,"history_makkah_v2")
     assert len(state["skipped"])==5 and state["page_fails"]=={}
-    assert all(state["through"][i]<history_scan.windows(__import__("datetime").date.fromisoformat(state["end"]))[i][1].isoformat() for i in range(5))
 
 
 def _listing(n):
