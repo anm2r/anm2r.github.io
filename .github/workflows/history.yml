@@ -1,7 +1,7 @@
 name: Rased historical awards
 on:
   schedule:
-    - cron: "37 18,20,22,0,2 * * *"
+    - cron: "37 22 * * *"       # مرة واحدة ليليًا: 01:37 بتوقيت مكة
   push:
     branches: [main]
     paths: ['.github/workflows/history.yml']

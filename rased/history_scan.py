@@ -23,7 +23,7 @@ async def batch(con,src,limit=5):
     state=kv_get(con,key) or dict(end=timeutil.now().date().isoformat(),i=0,pages=[1]*5,pending=[[] for _ in range(5)])
     spans=windows(date.fromisoformat(state["end"]))
     state.setdefault("through",[span[1].isoformat() for span in spans])
-    count=0
+    count=refused=0
     for _ in range(limit):
         i=state["i"]
         state["i"]=(i+1)%5
@@ -42,11 +42,27 @@ async def batch(con,src,limit=5):
                   TenderAreasIdString="2",Sort="SubmitionDate",SortDirection="DESC",
                   FromLastOfferPresentationDateString=start.strftime("%d/%m/%Y"),
                   ToLastOfferPresentationDateString=end.strftime("%d/%m/%Y"))
-            items,total=a.parse_list(await src.get(a.LIST_API+"?"+a.urlencode(params)))
-            if not items and (total is None or total>(page-1)*24):
-                raise ValueError("Unconfirmed empty page")
-            if items and total and len(items)<24 and (page-1)*24+len(items)<total:
-                raise ValueError("Incomplete results page")
+            try:
+                items,total=a.parse_list(await src.get(a.LIST_API+"?"+a.urlencode(params)))
+                if not items and (total is None or total>(page-1)*24):
+                    raise ValueError("Unconfirmed empty page")
+                if items and total and len(items)<24 and (page-1)*24+len(items)<total:
+                    raise ValueError("Incomplete results page")
+            except ValueError:
+                # تُحفظ المحاولة وينتقل الدور إلى سنة أخرى؛ بعد 3 محاولات تُسجَّل الصفحة ناقصة ويستمر الجمع
+                spot=f"{start}/{end}/{page}"
+                fails=state.setdefault("page_fails",{})
+                fails[spot]=fails.get(spot,0)+1
+                if fails[spot]>=3:
+                    del fails[spot]
+                    state.setdefault("skipped",[]).append(spot)
+                    if start>spans[i][0]:
+                        state["through"][i]=(start-timedelta(days=1)).isoformat()
+                        state["pages"][i]=1
+                    else:
+                        state["pages"][i]=0
+                kv_set(con,key,state)
+                continue
             if page==1 and total and total>192 and start<end:
                 widths[i]=max(1,widths[i]//2)
                 kv_set(con,key,state)
@@ -80,13 +96,18 @@ async def batch(con,src,limit=5):
                     a.enqueue(con,meta,at)
                     a.save(con,meta["ref"],lines,timeutil.now())
                     count+=1
+                refused=0
             except ValueError:
-                pass
-            except (RuntimeError,OSError):
+                refused=0
+            except (RuntimeError,OSError) as exc:
                 con.execute("update award_watch set state='waiting',tries=tries+1 where ref=? and revision=0",(meta["ref"],))
                 queue.pop(0)
                 kv_set(con,key,state)
-                raise
+                # رفض عام (تحديد المعدل) أو تعذر متتابع يوقف الجولة؛ أما منافسة واحدة لا تُفتح فلا توقفها
+                refused+=1
+                if refused>=3 or any(f"HTTP {c}" in str(exc) for c in (403,429,503)):
+                    raise
+                continue
             if not lines:
                 con.execute("update award_watch set state='waiting',tries=tries+1 where ref=? and revision=0",(meta["ref"],))
             queue.pop(0)
