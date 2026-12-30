@@ -179,6 +179,16 @@ def cmd_sync_followed(args):
     print(sync_followed(connect(load_infra().db_path)))
 
 
+def cmd_awards(args):
+    from .awards import scheduled
+    limit=max(1,min(60,args.limit))
+    con=connect(load_infra().db_path)
+    try:
+        print(asyncio.run(scheduled(con,limit,limit*30+90)))
+    finally:
+        con.close()
+
+
 def cmd_export_site(args):
     from pathlib import Path
     from .ci import export_site
@@ -208,6 +218,9 @@ def main(argv=None):
     a = sub.add_parser("ci"); a.add_argument("--site", default="site"); a.add_argument("--manual", action="store_true")
     a.add_argument("--markets-only", action="store_true")
     a.add_argument("--backlog-minutes", type=float, default=10); a.set_defaults(f=cmd_ci)
+    a = sub.add_parser("awards")
+    a.add_argument("--limit",type=int,default=6)
+    a.set_defaults(f=cmd_awards)
     sub.add_parser("sync-followed").set_defaults(f=cmd_sync_followed)
     a = sub.add_parser("export-site"); a.add_argument("--site", default="site"); a.add_argument("--repo")
     a.set_defaults(f=cmd_export_site)

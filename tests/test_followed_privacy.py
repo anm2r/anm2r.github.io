@@ -17,6 +17,8 @@ def _insert(con, ref, deadline):
 
 def test_reminder_from_github_list_once_per_stage(con, monkeypatch, notifier):
     from rased import timeutil
+    # Fix the start time so a 26-hour window ends on the next calendar day.
+    monkeypatch.setattr(timeutil, "now", lambda: T(2026, 12, 1, 10))
     now = timeutil.now()
     from datetime import timedelta
     _insert(con, "R1", timeutil.iso(now + timedelta(days=1, hours=2)))

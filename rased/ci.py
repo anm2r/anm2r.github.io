@@ -23,7 +23,7 @@ from .db import connect, kv_get, kv_set
 
 log = logging.getLogger("rased.ci")
 STATIC = Path(__file__).parent / "static"
-SPA_DIRS = ["all", "markets", "today", "makkah", "candidates", "applying", "status", "settings", "login"]
+SPA_DIRS = ["awards", "all", "markets", "today", "makkah", "candidates", "applying", "status", "settings", "login"]
 # لا تُصدَّر قوائم «سأتقدم لها»/«تناسبني» ولا القرارات: الصفحة عامة
 VIEWS = ["all", "makkah", "candidates"]
 PRIVATE_KEYS = {"decision", "decision_label", "feedback", "changes"}
@@ -87,6 +87,11 @@ async def run_ci(infra: Infra, manual: bool, backlog_minutes: float, markets_onl
     if markets_only:
         try:
             await scan(con, s, Notifier(con, infra), infra.public_url, timeutil.now())
+            from .history_scan import run
+            try:
+                log.info("Historical awards saved: %d",await run(con,limit=1,budget=95))
+            except Exception as exc:
+                log.warning("Historical scan paused: %s",type(exc).__name__)
         finally:
             con.close()
         return {"rounds": [], "report": None}
@@ -106,6 +111,19 @@ async def run_ci(infra: Infra, manual: bool, backlog_minutes: float, markets_onl
             except asyncio.TimeoutError:
                 log.warning("تجاوز الاستكمال وقته — يكمل في التشغيل القادم")
         log.info("الاستكمال: %s", did.get("backlog"))
+    if did["rounds"] and not manual:
+        from .awards import scheduled
+        try:
+            did["awards"] = await scheduled(con)
+            log.info("Award scan: %s",did["awards"])
+        except Exception as exc:
+            log.warning("Award sync deferred: %s",type(exc).__name__)
+    if not manual and backlog_minutes>0:
+        from .history_scan import run
+        try:
+            log.info("Historical awards saved: %d",await run(con))
+        except Exception as exc:
+            log.warning("Historical scan paused: %s",type(exc).__name__)
     kv_set(con, "worker_heartbeat", timeutil.iso(timeutil.now()))
     con.execute("PRAGMA wal_checkpoint(TRUNCATE)")      # ملف واحد يُحفظ في فرع state
     con.close()
@@ -134,6 +152,7 @@ def export_site(infra: Infra, out: Path, repo: str | None = None) -> int:
 
     save("/api/me", "me.json")
     save("/api/report", "report.json")
+    # Awards are encrypted separately by rased.vault with an isolated secret.
     save("/api/markets", "markets.json")
     save("/api/scan", "scan.json")
     save("/api/status", "status.json")
@@ -166,3 +185,4 @@ def export_site(infra: Infra, out: Path, repo: str | None = None) -> int:
     (out / ".nojekyll").write_text("", encoding="utf-8")
     con.close()
     return len(refs)
+

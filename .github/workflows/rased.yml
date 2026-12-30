@@ -67,6 +67,12 @@ jobs:
           cache: pip
       - run: pip install -r requirements.txt
 
+      - name: Import encrypted initial awards
+        id: awardrestore
+        env:
+          RASED_DB_KEY: ${{ secrets.RASED_DB_KEY }}
+        run: python -m rased.vault restore
+
       - uses: actions/cache@v4
         with:
           path: ~/.cache/ms-playwright
@@ -95,7 +101,7 @@ jobs:
           fi
 
       - name: حفظ قاعدة البيانات مشفّرة في فرع state
-        if: always()
+        if: always() && steps.awardrestore.outcome == 'success'
         env:
           RASED_DB_KEY: ${{ secrets.RASED_DB_KEY }}
         run: |
@@ -112,6 +118,11 @@ jobs:
           git -c user.name="rased-bot" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -qm "state $(date -u +%FT%TZ)"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" state
+
+      - name: Encrypt private award dashboard
+        env:
+          RASED_DB_KEY: ${{ secrets.RASED_DB_KEY }}
+        run: python -m rased.vault publish
 
       - uses: actions/upload-pages-artifact@v3
         with:

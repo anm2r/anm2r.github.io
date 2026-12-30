@@ -625,7 +625,7 @@ const sortTenders = {
 };
 
 async function viewMarkets() {
-  setTab("all");
+  setTab("markets");
   const data = await api("GET","/api/markets");
   const today=todayRiyadh();
   const sources=data.sources;
@@ -748,7 +748,7 @@ async function viewList(view, title, empty) {
   const allItems = new Map(r.items.map(t=>[t.ref,t]));
   for(const ref of comparing)if(!allItems.has(ref))comparing.delete(ref);
   let displayed = [];
-  $view.innerHTML = `<header class="page-heading list-heading"><h1>${esc(title)}</h1>${view === "all" ? '<a class="btn ghost" data-link href="/markets">فرص المنصات ←</a>' : ""}</header>${scanBanner()}
+  $view.innerHTML = `<header class="page-heading list-heading"><h1>${esc(title)}</h1></header>${scanBanner()}
     ${view==="all"?board(r.items):""}
     <section class="filter-panel" aria-label="البحث والفرز">
       <div class="list-controls">
@@ -1372,8 +1372,19 @@ async function viewStatus() {
 }
 
 /* ------------------------------------------------------------ التوجيه */
+const moreMenu=document.getElementById("moreMenu");
+const moreButton=document.getElementById("moreTabs");
+for(const a of document.querySelectorAll("#tabs .nav-desktop")){
+  moreMenu.querySelector("nav").append(a.cloneNode(true));
+}
+moreButton.onclick=()=>moreMenu.showModal();
+moreMenu.onclick=e=>{
+  if(e.target.closest("a") || e.target===moreMenu) moreMenu.close();
+};
 function setTab(name) {
-  document.querySelectorAll("#tabs a[data-tab]").forEach(a => {
+  if(moreMenu.open) moreMenu.close();
+  moreButton.classList.toggle("active",Array.from(moreMenu.querySelectorAll("a")).some(a=>a.dataset.tab===name));
+  document.querySelectorAll("#tabs a[data-tab], #moreMenu a[data-tab]").forEach(a => {
     const active = a.dataset.tab === name;
     a.classList.toggle("active", active);
     if (active) a.setAttribute("aria-current", "page");
@@ -1392,6 +1403,12 @@ async function route(keepScroll) {
     if (p === "/login") { history.replaceState(null, "", "/"); return route(); }
     // الصفحة الرئيسية: كل المنافسات المفتوحة المحفوظة (لا تتصفّر مع بداية يوم جديد)
     if (p === "/" || p === "/all") await viewList("all", "المنافسات المفتوحة", "لا توجد منافسات مفتوحة محفوظة بعد — اضغط «رصد الآن».");
+    else if (p === "/awards") {
+      setTab("awards");
+      if(STATIC_MODE) return window.privateAwards($view);
+      const book = await api("GET","/api/awards");
+      if ($view.dataset.screen === "awards") window.awardBook($view,book);
+    }
     else if (p === "/markets") await viewMarkets();
     else if (p === "/today") await viewToday();
     else if (p === "/makkah") await viewList("makkah", "فرص منطقة مكة المكرمة", "لا توجد فرص مفتوحة في منطقة مكة حاليًا.");

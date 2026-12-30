@@ -143,6 +143,8 @@ def connect(path: Path | str) -> sqlite3.Connection:
     con.execute("PRAGMA busy_timeout=30000")
     con.execute("PRAGMA foreign_keys=ON")
     con.executescript(SCHEMA)
+    from .awards import SCHEMA as award_schema
+    con.executescript(award_schema)
     _migrate(con)
     return con
 
