@@ -1,0 +1,60 @@
+name: Rased historical awards
+on:
+  schedule:
+    - cron: "37 18,20,22,0,2 * * *"
+  push:
+    branches: [main]
+    paths: ['.github/workflows/history.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+concurrency:
+  group: rased-overnight-only
+  cancel-in-progress: false
+jobs:
+  collect:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 100
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-1.54.0-ubuntu24-chromium
+      - run: python -m playwright install chromium
+      - name: Restore dedicated archive
+        env:
+          RASED_DB_KEY: ${{ secrets.RASED_DB_KEY }}
+        run: |
+          test -n "$RASED_DB_KEY"
+          ref=$(git ls-remote origin refs/heads/rased-history)
+          if [ -n "$ref" ]; then
+            git fetch --depth 1 origin refs/heads/rased-history
+            git show FETCH_HEAD:history.bin > history.bin
+            python -m rased.nightly restore
+          fi
+      - name: Collect public notices
+        id: scan
+        run: python -m rased.nightly run
+      - name: Encrypt checkpoint
+        if: always() && steps.scan.outcome == 'success' && hashFiles('night.db') != ''
+        id: seal
+        env:
+          RASED_DB_KEY: ${{ secrets.RASED_DB_KEY }}
+        run: python -m rased.nightly store
+      - name: Persist overnight progress only
+        if: steps.seal.outcome == 'success'
+        run: |
+          mkdir -p "$RUNNER_TEMP/archive"
+          cp history.bin "$RUNNER_TEMP/archive/"
+          cd "$RUNNER_TEMP/archive"
+          git init -q -b rased-history
+          git add history.bin
+          git -c user.name=rased-bot -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -qm "Nightly archive"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" HEAD:refs/heads/rased-history

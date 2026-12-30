@@ -1,4 +1,4 @@
-"""Isolated GitHub Actions steps. No plaintext award export in the site."""
+"""Isolated GitHub Actions steps. Import encrypted seed only."""
 import os,json,secrets,sqlite3,sys
 from pathlib import Path
 from cryptography.hazmat.primitives import hashes
@@ -37,19 +37,11 @@ def restore(con,rows):
         con.rollback()
         raise
 
-def publish(con,master,site):
-    api=site/"api"
-    if (api/"awards.json").exists():
-        raise ValueError("Unexpected public export")
-    (api/"awards.bin").write_bytes(seal(master,b"reader",awards.export(con)))
-
 if __name__=="__main__":
     master=os.environ["RASED_DB_KEY"].strip().encode()
     con=db.connect(Path("state/rased.db"))
     if sys.argv[1]=="restore":
         restore(con,unpack(master,b"initial",Path("scripts/initial.bin").read_bytes()))
-    elif sys.argv[1]=="publish":
-        publish(con,master,Path("site"))
     else:
         raise ValueError("Unknown mode")
     con.close()

@@ -87,11 +87,6 @@ async def run_ci(infra: Infra, manual: bool, backlog_minutes: float, markets_onl
     if markets_only:
         try:
             await scan(con, s, Notifier(con, infra), infra.public_url, timeutil.now())
-            from .history_scan import run
-            try:
-                log.info("Historical awards saved: %d",await run(con,limit=1,budget=95))
-            except Exception as exc:
-                log.warning("Historical scan paused: %s",type(exc).__name__)
         finally:
             con.close()
         return {"rounds": [], "report": None}
@@ -118,12 +113,6 @@ async def run_ci(infra: Infra, manual: bool, backlog_minutes: float, markets_onl
             log.info("Award scan: %s",did["awards"])
         except Exception as exc:
             log.warning("Award sync deferred: %s",type(exc).__name__)
-    if not manual and backlog_minutes>0:
-        from .history_scan import run
-        try:
-            log.info("Historical awards saved: %d",await run(con))
-        except Exception as exc:
-            log.warning("Historical scan paused: %s",type(exc).__name__)
     kv_set(con, "worker_heartbeat", timeutil.iso(timeutil.now()))
     con.execute("PRAGMA wal_checkpoint(TRUNCATE)")      # ملف واحد يُحفظ في فرع state
     con.close()
@@ -152,7 +141,9 @@ def export_site(infra: Infra, out: Path, repo: str | None = None) -> int:
 
     save("/api/me", "me.json")
     save("/api/report", "report.json")
-    # Awards are encrypted separately by rased.vault with an isolated secret.
+    from .awards import export
+    records = export(con)["items"]
+    (api / "awards.json").write_text(json.dumps({"items": records}, ensure_ascii=False), encoding="utf-8")
     save("/api/markets", "markets.json")
     save("/api/scan", "scan.json")
     save("/api/status", "status.json")

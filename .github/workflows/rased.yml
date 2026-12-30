@@ -119,10 +119,15 @@ jobs:
             commit -qm "state $(date -u +%FT%TZ)"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" state
 
-      - name: Encrypt private award dashboard
+      - name: Include latest completed nightly results
+        continue-on-error: true
         env:
           RASED_DB_KEY: ${{ secrets.RASED_DB_KEY }}
-        run: python -m rased.vault publish
+        run: |
+          if git fetch -q --depth 1 origin refs/heads/rased-history; then
+            git show FETCH_HEAD:history.bin > history.bin
+            python -m rased.nightly merge
+          fi
 
       - uses: actions/upload-pages-artifact@v3
         with:

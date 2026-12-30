@@ -53,16 +53,9 @@ def test_public_page_export(con,infra,tmp_path,monkeypatch):
     a.enqueue(con,dict(META,decision="SECRET_USER_CHOICE"),timeutil.iso(NOW))
     a.save(con,"123",a.parse_result(DOC),NOW)
     export_site(infra,tmp_path/"site")
-    from rased import vault
-    from cryptography.exceptions import InvalidTag
-    import pytest
-    assert not (tmp_path/"site/api/awards.json").exists()
-    key=b"x"*32
-    vault.publish(con,key,tmp_path/"site")
-    blob=(tmp_path/"site/api/awards.bin").read_bytes()
-    with pytest.raises(InvalidTag):
-        vault.unpack(b"y"*32,b"reader",blob)
-    data=vault.unpack(key,b"reader",blob)
+    assert not (tmp_path/"site/api/awards.bin").exists()
+    data=json.loads((tmp_path/"site/api/awards.json").read_text(encoding="utf8"))
+    assert "queue" not in data
     assert "SECRET_USER_CHOICE" not in str(data)
     assert len(data["items"])==1
     assert (tmp_path/"site/awards/index.html").exists()

@@ -1405,7 +1405,6 @@ async function route(keepScroll) {
     if (p === "/" || p === "/all") await viewList("all", "المنافسات المفتوحة", "لا توجد منافسات مفتوحة محفوظة بعد — اضغط «رصد الآن».");
     else if (p === "/awards") {
       setTab("awards");
-      if(STATIC_MODE) return window.privateAwards($view);
       const book = await api("GET","/api/awards");
       if ($view.dataset.screen === "awards") window.awardBook($view,book);
     }

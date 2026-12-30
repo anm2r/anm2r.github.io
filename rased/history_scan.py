@@ -19,24 +19,40 @@ def wanted(x):
     return any(k in label for k in ("مقاول","إنشاء","انشاء","صيان","تشغيل","ترميم","تأهيل","تاهيل","تشييد","سفلت","أعمال بناء","اعمال بناء"))
 
 async def batch(con,src,limit=5):
-    key="history_makkah_v1"
+    key="history_makkah_v2"
     state=kv_get(con,key) or dict(end=timeutil.now().date().isoformat(),i=0,pages=[1]*5,pending=[[] for _ in range(5)])
     spans=windows(date.fromisoformat(state["end"]))
+    state.setdefault("through",[span[1].isoformat() for span in spans])
     count=0
     for _ in range(limit):
         i=state["i"]
         state["i"]=(i+1)%5
         queue=state["pending"][i]
         page=state["pages"][i]
+        if not page and not queue:
+            if not any(state["pages"]) and not any(state["pending"]):
+                break
+            kv_set(con,key,state)
+            continue
         if not queue and page:
-            start,end=spans[i]
-            params=dict(TenderCategory=6,PublishDateId=1,IsSearch="true",PageSize=48,PageNumber=page,
+            end=date.fromisoformat(state["through"][i])
+            widths=state.setdefault("widths",[7]*5)
+            start=max(spans[i][0],end-timedelta(days=widths[i]-1))
+            params=dict(TenderCategory=6,PublishDateId=1,IsSearch="true",PageSize=24,PageNumber=page,
                   TenderAreasIdString="2",Sort="SubmitionDate",SortDirection="DESC",
                   FromLastOfferPresentationDateString=start.strftime("%d/%m/%Y"),
                   ToLastOfferPresentationDateString=end.strftime("%d/%m/%Y"))
             items,total=a.parse_list(await src.get(a.LIST_API+"?"+a.urlencode(params)))
-            if not items and (total is None or total>(page-1)*48):
+            if not items and (total is None or total>(page-1)*24):
                 raise ValueError("Unconfirmed empty page")
+            if items and total and len(items)<24 and (page-1)*24+len(items)<total:
+                raise ValueError("Incomplete results page")
+            if page==1 and total and total>192 and start<end:
+                widths[i]=max(1,widths[i]//2)
+                kv_set(con,key,state)
+                continue
+            if page==1:
+                state.setdefault("totals",[0]*5)[i]+=total or 0
             for x in items:
                 if x.get("isUGRP") or not wanted(x):
                     continue
@@ -47,12 +63,17 @@ async def batch(con,src,limit=5):
                 if meta["ref"] and meta["id_str"] and not con.execute("select 1 from award_watch where ref=? and revision>0",(meta["ref"],)).fetchone():
                     queue.append(meta)
             queue.sort(key=lambda m:0 if "مقاول" in str(m["activity"]) else 1)
-            state["pages"][i]=page+1 if (page*48<total if total is not None else len(items)==48) else 0
+            state["pages"][i]=page+1 if (page*24<total if total is not None else len(items)==24) else 0
+            if not state["pages"][i] and start>spans[i][0]:
+                widths[i]=7
+                state["through"][i]=(start-timedelta(days=1)).isoformat()
+                state["pages"][i]=1
             kv_set(con,key,state)
         if queue:
             meta=queue[0]
             at=timeutil.iso(timeutil.now())
             a.enqueue(con,meta,at)
+            lines=None
             try:
                 lines=await a.get_notice(src,meta)
                 if lines:
@@ -60,7 +81,14 @@ async def batch(con,src,limit=5):
                     a.save(con,meta["ref"],lines,timeutil.now())
                     count+=1
             except ValueError:
-                pass  # enqueued for retry by regular sync
+                pass
+            except (RuntimeError,OSError):
+                con.execute("update award_watch set state='waiting',tries=tries+1 where ref=? and revision=0",(meta["ref"],))
+                queue.pop(0)
+                kv_set(con,key,state)
+                raise
+            if not lines:
+                con.execute("update award_watch set state='waiting',tries=tries+1 where ref=? and revision=0",(meta["ref"],))
             queue.pop(0)
         kv_set(con,key,state)
     return count
