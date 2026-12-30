@@ -181,3 +181,36 @@ def test_desktop_navigation_and_settings_save_state(server):
         assert save.is_disabled()
         assert page.evaluate("document.documentElement.scrollWidth === innerWidth")
         browser.close()
+
+
+@pytest.mark.e2e
+def test_late_response_does_not_replace_current_screen(server):
+    """الانتقال إلى شاشة قبل وصول رد السابقة: يبقى المعروض هو الشاشة الحالية (نجح الرد المتأخر أو تعذر)."""
+    with pw_mod.sync_playwright() as p:
+        try:
+            browser = p.chromium.launch()
+        except Exception as e:  # noqa: BLE001
+            pytest.skip(f"Chromium غير متاح: {e}")
+        page = browser.new_page(viewport={"width": 1440, "height": 900})
+        page.goto(server + "/today")
+        page.fill("#pw", PW)
+        page.click("button[type=submit]")
+        page.locator(".report-health").wait_for()
+        for fails in (False, True):
+            held = []
+            page.route("**/api/tenders?view=all", lambda r: held.append(r))
+            page.locator("#tabs a[data-tab=all]").click()
+            page.wait_for_function("location.pathname === '/all' || location.pathname === '/'")
+            page.locator("#tabs a[data-tab=markets]").click()
+            page.get_by_role("heading", name="فرص المنصات").wait_for()
+            assert held
+            with page.expect_event("requestfailed" if fails else "requestfinished",
+                                   lambda r: "view=all" in r.url):
+                held[0].abort() if fails else held[0].continue_()
+            page.wait_for_timeout(300)
+            assert page.locator("h1").all_inner_texts() == ["فرص المنصات"]
+            assert page.locator("#tabs [aria-current=page]").get_attribute("data-tab") == "markets"
+            page.unroute("**/api/tenders?view=all")
+        page.locator("#tabs a[data-tab=all]").click()            # والتنقل العادي يعمل بعدها
+        page.get_by_role("heading", name="المنافسات المفتوحة").wait_for()
+        browser.close()

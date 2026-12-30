@@ -42,13 +42,17 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: استعادة قاعدة البيانات (مشفّرة) من فرع state
+        id: state
         env:
           RASED_DB_KEY: ${{ secrets.RASED_DB_KEY }}
         run: |
           [ -n "$RASED_DB_KEY" ] || { echo "::error::السرّ RASED_DB_KEY غير موجود"; exit 1; }
           mkdir -p state
-          if git ls-remote --exit-code origin refs/heads/state >/dev/null; then
-            git fetch --depth 1 origin state
+          # تعذر الاتصال ليس «أول تشغيل»: يفشل السطر التالي فيتوقف التشغيل قبل إنشاء قاعدة فارغة تستبدل المحفوظة
+          remote=$(git ls-remote origin refs/heads/state)
+          if [ -n "$remote" ]; then
+            git fetch --depth 1 origin refs/heads/state
+            echo "sha=$(git rev-parse FETCH_HEAD)" >> "$GITHUB_OUTPUT"
             if git cat-file -e FETCH_HEAD:rased.db.enc 2>/dev/null; then
               git show FETCH_HEAD:rased.db.enc > "$RUNNER_TEMP/rased.db.enc"
               openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass env:RASED_DB_KEY \
@@ -86,8 +90,9 @@ jobs:
           RASED_SECRETS_DIR: ${{ runner.temp }}/secrets
           RASED_PUBLIC_URL: https://${{ github.repository_owner }}.github.io
           RASED_SETTINGS_JSON: ${{ secrets.RASED_SETTINGS_JSON }}
-          RASED_FEEDBACK: ${{ vars.RASED_FEEDBACK }}        # تقييماتك من الجوال وجهازك (متغير غير عام)
-          RASED_FOLLOWED: ${{ vars.RASED_FOLLOWED }}        # القائمة القديمة («سأتقدم لها» فقط)
+          # لا تُمرَّر قراراتك هنا: GitHub يطبع قيم المتغيرات في السجل العام. يقرؤها الراصد بنفسه بهذا المفتاح
+          # (Fine-grained token لهذا المستودع فقط، بصلاحية Variables: Read-only)
+          RASED_VARS_TOKEN: ${{ secrets.RASED_VARS_TOKEN }}
           RASED_LOG: INFO
         run: |
           # «رصد الآن» من الجوال: جولة سريعة بلا استكمال المتأخر.
@@ -104,6 +109,7 @@ jobs:
         if: always() && steps.awardrestore.outcome == 'success'
         env:
           RASED_DB_KEY: ${{ secrets.RASED_DB_KEY }}
+          STATE_SHA: ${{ steps.state.outputs.sha }}
         run: |
           [ -f state/rased.db ] || { echo "لا قاعدة لحفظها"; exit 0; }
           [ -n "$RASED_DB_KEY" ] || { echo "::error::لن تُرفع القاعدة دون تشفير"; exit 1; }
@@ -117,7 +123,9 @@ jobs:
           git add rased.db.enc README.txt
           git -c user.name="rased-bot" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -qm "state $(date -u +%FT%TZ)"
-          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" state
+          # يُستبدل الفرع فقط إن كان ما زال النسخة التي بدأنا منها (وفي أول تشغيل: إن لم يكن موجودًا)
+          git push -q --force-with-lease="refs/heads/state:$STATE_SHA" \
+            "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" state:refs/heads/state
 
       - name: Include latest completed nightly results
         continue-on-error: true

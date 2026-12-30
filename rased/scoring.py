@@ -105,6 +105,9 @@ def features(t: dict) -> dict[str, set[str]]:
 
 # ---------------------------------------------------------------- التعلم
 
+LEARNED = ("قبلتَ سابقًا ما يشبهها", "رفضتَ سابقًا ما يشبهها")
+
+
 @dataclass
 class Model:
     weights: dict[str, float] = field(default_factory=dict)
@@ -127,8 +130,13 @@ class Model:
             kind, _, val = f.partition(":")
             label = {"agency": "الجهة", "act": "النشاط", "city": "المدينة", "region": "المنطقة",
                      "kw": "كلمة", "class": "التصنيف"}.get(kind, kind)
-            notes.append(f"{'قبلتَ' if w > 0 else 'رفضتَ'} سابقًا ما يشبهها ({label}: {val})")
+            notes.append(f"{LEARNED[0] if w > 0 else LEARNED[1]} ({label}: {val})")
         return adj, notes
+
+
+def reveals_decisions(reason: str) -> bool:
+    """هل يذكر السبب ما قبلتَه أو رفضتَه؟ (لا يُنشر في الصفحة العامة)"""
+    return reason.startswith(LEARNED)
 
 
 DECISION_SIGN = {"fits": 1.0, "applying": 1.5, "not_fit": -1.0}

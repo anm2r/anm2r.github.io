@@ -9,7 +9,7 @@ from datetime import date, datetime
 from . import report as report_mod
 from . import scoring, settings as settings_mod, timeutil
 from .db import kv_get, kv_set, row_to_dict
-from .rounds import RoundResult
+from .rounds import ALERT_PENDING, RoundResult, queue_alerts
 
 log = logging.getLogger("rased.pipeline")
 
@@ -69,24 +69,38 @@ def deadline_reminders(con, s, notifier, public_url, run_id):
     return sent
 
 
-def after_round(con: sqlite3.Connection, s: dict, res: RoundResult, notifier, public_url: str,
-                is_final: bool) -> list[dict]:
-    """تنبيهات ما بعد الجولة. تعيد قائمة التنبيهات المرسلة."""
-    if not res.ok or not s["alerts_enabled"]:
+def _pending(con) -> list[dict]:
+    """المنافسات الجديدة التي لم يُحسم تنبيهها وما زالت مفتوحة."""
+    now, out = timeutil.now(), []
+    for ref in kv_get(con, ALERT_PENDING) or []:
+        t = row_to_dict(con.execute("SELECT * FROM tenders WHERE ref=?", (ref,)).fetchone())
+        if not t:
+            continue
+        end = timeutil.from_iso(t["deadline"])
+        if end is None or end > now:
+            out.append(t)
+    return out
+
+
+def _keep_unread(con) -> None:
+    """يبقى في الانتظار ما لم تُقرأ تفاصيله ولم يُنبَّه إليه."""
+    done = {r["ref"] for r in con.execute("SELECT ref FROM alerts WHERE kind='new_fit'")}
+    kv_set(con, ALERT_PENDING, [t["ref"] for t in _pending(con) if not t["details_ok"] and t["ref"] not in done])
+
+
+def new_fit_alerts(con: sqlite3.Connection, s: dict, notifier, public_url: str, run_id: int | None = None) -> list[dict]:
+    """تنبيه الفرص الجديدة عالية الملاءمة: بعد الجولة، وبعد الاستكمال لما تأخرت قراءة تفاصيله.
+    ما لم يُقرأ تصنيفه لا يمكن الحكم عليه، فيبقى في الانتظار حتى تُقرأ تفاصيله أو يُغلق."""
+    if not s["alerts_enabled"]:
         return []
-    # تذكيرات «سأتقدم لها» قبل الإغلاق تُرسل في أي جولة (حتى الختامية)
-    sent = deadline_reminders(con, s, notifier, public_url, res.run_id)
-    if is_final and not s["alert_after_final_round"]:
-        return sent
+    sent: list[dict] = []
     model = scoring.train(con)
     now = timeutil.iso(timeutil.now())
-
-    # 1) فرصة جديدة عالية الملاءمة
     muted = set(s.get("muted_tenders", []))
-    for ref in res.new_refs:
+    for t in _pending(con):
+        ref = t["ref"]
         if ref in muted:
             continue
-        t = row_to_dict(con.execute("SELECT * FROM tenders WHERE ref=?", (ref,)).fetchone())
         fit = scoring.evaluate(t, s, model)
         priority = scoring.priority(t, s, fit)
         if s.get("smart_alerts"):
@@ -105,8 +119,32 @@ def after_round(con: sqlite3.Connection, s: dict, res: RoundResult, notifier, pu
                                   f"{public_url}/t/{ref}", f"t-{ref}")
         if ch:
             con.execute("INSERT INTO alerts(ref,kind,fingerprint,sent_at,channels,run_id) VALUES(?,?,?,?,?,?)",
-                        (ref, "new_fit", fp, now, ",".join(ch), res.run_id))
+                        (ref, "new_fit", fp, now, ",".join(ch), run_id))
             sent.append({"ref": ref, "kind": "new_fit", "channels": ch})
+    _keep_unread(con)
+    return sent
+
+
+def after_round(con: sqlite3.Connection, s: dict, res: RoundResult, notifier, public_url: str,
+                is_final: bool) -> list[dict]:
+    """تنبيهات ما بعد الجولة. تعيد قائمة التنبيهات المرسلة."""
+    if not s["alerts_enabled"]:
+        kv_set(con, ALERT_PENDING, [])          # حتى لا تنهال تنبيهات قديمة عند إعادة تفعيلها
+        return []
+    if not res.ok:
+        return []                               # الجديد يبقى في قائمة الانتظار حتى جولة ناجحة
+    queue_alerts(con, res.new_refs)
+    # تذكيرات «سأتقدم لها» قبل الإغلاق تُرسل في أي جولة (حتى الختامية)
+    sent = deadline_reminders(con, s, notifier, public_url, res.run_id)
+    if is_final and not s["alert_after_final_round"]:
+        # التقرير يلي الجولة الختامية ويغطي ما قُرئت تفاصيله؛ وما لم تُقرأ يُنبَّه إليه عند اكتماله
+        _keep_unread(con)
+        return sent
+    now = timeutil.iso(timeutil.now())
+    muted = set(s.get("muted_tenders", []))
+
+    # 1) فرصة جديدة عالية الملاءمة
+    sent += new_fit_alerts(con, s, notifier, public_url, res.run_id)
 
     # 2) تغير شرط تصنيف أو موعد إغلاق منافسة أتابعها
     if s["alert_on_followed_changes"]:

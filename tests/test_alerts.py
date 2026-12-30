@@ -70,3 +70,107 @@ def test_alert_thresholds_configurable(con, infra, notifier):
     src = FakeSource([item("261100000130", name="ترميم مبنى", published=T(2026, 11, 28, 9))])
     _, sent = go(con, src, T(2026, 11, 28, 10), notifier, infra)
     assert sent == []
+
+
+class LateSource(FakeSource):
+    """تفاصيل المنافسات تتعذر ما دام ‎down‎، ثم تعمل."""
+    down = True
+
+    async def relations(self, id_str):
+        if self.down:
+            raise RuntimeError("HTTP 429")
+        return await super().relations(id_str)
+
+
+REF = "261100000140"
+
+
+def _late(name="ترميم وصيانة مبنى مدرسة بمكة"):
+    return LateSource([item(REF, name=name, published=T(2026, 11, 28, 9))])
+
+
+def _complete(con, src, notifier, infra):
+    from rased.rounds import enrich_backlog
+    src.down = False
+    asyncio.run(enrich_backlog(con, src, 4, clock=lambda: T(2026, 11, 28, 10, 30)))
+    return pipeline.new_fit_alerts(con, settings.get_all(con), notifier, infra.public_url)
+
+
+@pytest.mark.parametrize("final", [False, True])
+def test_alert_sent_once_when_details_arrive_after_round(con, infra, notifier, final):
+    settings.update(con, {"smart_alerts": True})
+    src = _late()
+    _, sent = go(con, src, T(2026, 11, 28, 10), notifier, infra, final=final)
+    assert sent == []                                    # لا يمكن الحكم عليها بلا تصنيف
+    assert [a["ref"] for a in _complete(con, src, notifier, infra)] == [REF]
+    assert pipeline.new_fit_alerts(con, settings.get_all(con), notifier, infra.public_url) == []
+    _, sent = go(con, src, T(2026, 11, 28, 12), notifier, infra)
+    assert sent == [] and len(notifier.alerts) == 1
+
+
+def test_unread_tender_already_alerted_is_not_repeated(con, infra, notifier):
+    settings.update(con, {"smart_alerts": False, "alert_min_score": 0, "candidate_min_score": 0})
+    src = _late()
+    _, sent = go(con, src, T(2026, 11, 28, 10), notifier, infra)
+    assert len(sent) == 1
+    assert _complete(con, src, notifier, infra) == [] and len(notifier.alerts) == 1
+
+
+def test_new_tender_of_interrupted_round_is_alerted_by_next_round(con, infra, notifier):
+    class Hanging(FakeSource):
+        hang = True
+
+        async def relations(self, id_str):
+            if self.hang:
+                await asyncio.sleep(60)
+            return await super().relations(id_str)
+
+    src = Hanging([item(REF, name="ترميم وصيانة مبنى مدرسة بمكة", published=T(2026, 11, 28, 9))])
+    s = settings.get_all(con)
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(asyncio.wait_for(run_round(con, src, s, clock=lambda: T(2026, 11, 28, 10)), 0.5))
+    src.hang = False
+    _, sent = go(con, src, T(2026, 11, 28, 12), notifier, infra)
+    # إن لم تُقرأ تفاصيلها في الجولة نفسها فبعد الاستكمال
+    from rased.rounds import enrich_backlog
+    asyncio.run(enrich_backlog(con, src, 4, clock=lambda: T(2026, 11, 28, 12, 30)))
+    sent += pipeline.new_fit_alerts(con, settings.get_all(con), notifier, infra.public_url)
+    assert [a["ref"] for a in sent] == [REF]
+
+
+def test_disabled_alerts_do_not_accumulate(con, infra, notifier):
+    settings.update(con, {"alerts_enabled": False})
+    src = _late()
+    go(con, src, T(2026, 11, 28, 10), notifier, infra)
+    settings.update(con, {"alerts_enabled": True})
+    assert _complete(con, src, notifier, infra) == []
+
+
+def test_ci_run_alerts_after_backlog(con, infra, monkeypatch):
+    """المسار الفعلي على GitHub: الجولة ثم الاستكمال ثم التنبيه."""
+    from rased import ci, scheduler
+    monkeypatch.setenv("RASED_MOBILE_ONLY", "1")         # يضبطه run_ci؛ يُعاد بعد الاختبار
+    # الاستكمال هنا بالساعة الحقيقية، فالموعد بعيد
+    src = LateSource([item(REF, name="ترميم وصيانة مبنى مدرسة بمكة", published=T(2026, 11, 28, 9),
+                           deadline=T(2099, 1, 1, 10))])
+    settings.update(con, {"smart_alerts": True})
+    go(con, src, T(2026, 11, 28, 10), _Sink(), infra)
+    src.down = False
+    sink = _Sink()
+
+    async def no_round(*a, **k):
+        return {"rounds": [], "report": None}
+    monkeypatch.setattr(scheduler, "tick", no_round)
+    monkeypatch.setattr("rased.notify.Notifier", lambda *a: sink)
+    monkeypatch.setattr("rased.etimad.EtimadSource", lambda: src)
+    asyncio.run(ci.run_ci(infra, manual=False, backlog_minutes=1))
+    assert len(sink.alerts) == 1
+
+
+class _Sink:
+    def __init__(self):
+        self.alerts = []
+
+    def short_alert(self, s, title, body, url, tag):
+        self.alerts.append(url)
+        return ["ntfy"]

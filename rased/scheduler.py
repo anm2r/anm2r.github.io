@@ -124,6 +124,7 @@ async def tick(con, infra: Infra, notifier, source_factory, clock=timeutil.now, 
                     timeout=s["backlog_chunk_minutes"] * 60 + 120)
             except asyncio.TimeoutError:
                 log.warning("تعلّقت دفعة الاستكمال في الخلفية — أُوقفت")
+        pipeline.new_fit_alerts(con, s, notifier, infra.public_url)      # ما اكتملت تفاصيله الآن
     return did
 
 

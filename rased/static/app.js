@@ -116,8 +116,18 @@ async function api(method, path, body) {
   return j;
 }
 
+/* رد متأخر لشاشة غادرها المستخدم لا يُرسم: كل تنقل يزيد الرقم، وما بدأ قبله يُهمل عند وصوله */
+let navSeq = 0;
+class StaleScreen extends Error {}
+async function forScreen(promise) {
+  const seq = navSeq;
+  try { return await promise; }
+  finally { if (seq !== navSeq) throw new StaleScreen(); }
+}
+
 /* ------------------------------------------------------------ الدخول */
 function renderLogin() {
+  navSeq++;
   state.me = null;
   setTab(null);
   document.body.classList.add("is-login");
@@ -560,7 +570,7 @@ setInterval(tickCountdowns, 1000);
 /* ------------------------------------------------------------ الشاشات */
 async function viewToday(dayParam) {
   setTab(dayParam ? null : "today");
-  const r = await api("GET", "/api/report" + (dayParam ? "?d=" + encodeURIComponent(dayParam) : ""));
+  const r = await forScreen(api("GET", "/api/report" + (dayParam ? "?d=" + encodeURIComponent(dayParam) : "")));
   if (dayParam && r.date !== dayParam) throw new Error("هذا التقرير غير متاح في النسخة الحالية");
   const cls = { full: "ok", partial: "warn", failed: "bad", in_progress: "info" }[r.coverage] || "info";
   const statusLine = r.coverage === "in_progress"
@@ -626,7 +636,7 @@ const sortTenders = {
 
 async function viewMarkets() {
   setTab("markets");
-  const data = await api("GET","/api/markets");
+  const data = await forScreen(api("GET","/api/markets"));
   const today=todayRiyadh();
   const sources=data.sources;
   const items=data.items.filter(t=>!t.end||t.end>=today);
@@ -735,12 +745,12 @@ async function viewList(view, title, empty) {
   if (STATIC_MODE && view === "applying") {
     // في الجوال: القائمة من متغير المستودع، والبطاقات من «كل المنافسات»
     if (!GH.linked()) { $view.innerHTML = linkPrompt("لعرض قائمة «سأتقدم لها» وتعديلها من الجوال"); return; }
-    const [set, all] = await Promise.all([GH.followed(), api("GET", "/api/tenders?view=all")]);
+    const [set, all] = await forScreen(Promise.all([GH.followed(), api("GET", "/api/tenders?view=all")]));
     state.followed = set;
     const items = all.items.filter(t => set.has(String(t.ref)));
     r = { view, count: items.length, items };
   } else {
-    r = await api("GET", "/api/tenders?view=" + view);
+    r = await forScreen(api("GET", "/api/tenders?view=" + view));
   }
   const prefs = listPreferences.get(view) || { query: "", sort: view === "candidates" ? "score" : view === "applying" ? "deadline" : "recent" };
   listPreferences.set(view, prefs);
@@ -930,6 +940,7 @@ async function wirePhoneRate(t) {
   if (!box) return;
   if (!state.feedback) {                                  // قراءة التقييمات إن لم تُقرأ بعد
     try { await GH.feedback(); } catch (e) { toast("تعذر قراءة تقييماتك: " + e.message, 7000); }
+    if (!box.isConnected) return;                         // غادر المستخدم البطاقة
     box.outerHTML = phoneRateBox(t);
     if (!state.feedback) return;
     return wirePhoneRate(t);
@@ -956,8 +967,7 @@ async function wirePhoneRate(t) {
     box.querySelectorAll("button, select").forEach(el => { el.disabled = true; });
     try {
       await GH.setDecision(t.ref, decision, reason);
-      box.outerHTML = phoneRateBox(t);
-      wirePhoneRate(t);
+      if (box.isConnected) { box.outerHTML = phoneRateBox(t); wirePhoneRate(t); }
       toast(msg, 6000);
     } catch (e) {
       box.querySelectorAll("button, select").forEach(el => { el.disabled = false; });
@@ -974,7 +984,7 @@ async function wirePhoneRate(t) {
 
 async function viewTender(ref) {
   setTab(null);
-  const t = await api("GET", "/api/tenders/" + encodeURIComponent(ref));
+  const t = await forScreen(api("GET", "/api/tenders/" + encodeURIComponent(ref)));
   visited.toggle(t.ref,true);
   if (STATIC_MODE) {
     $view.innerHTML = `${detailCard(t)}${phoneRateBox(t)}
@@ -1178,7 +1188,7 @@ async function viewStaticInfo() {
 
 async function viewSettings() {
   setTab("settings");
-  const r = await api("GET", "/api/settings");
+  const r = await forScreen(api("GET", "/api/settings"));
   const s = r.settings;
   const lines = (a) => esc((a || []).join("\n"));
   $view.innerHTML = `
@@ -1353,7 +1363,7 @@ async function viewSettings() {
 
 async function viewStatus() {
   setTab("status");
-  const r = await api("GET", "/api/status");
+  const r = await forScreen(api("GET", "/api/status"));
   $view.innerHTML = `
     <header class="page-heading"><h1>حالة الرصد</h1></header>
     <div class="banner ${r.last_success ? "ok" : "warn"}">آخر رصد ناجح: ${esc(r.last_success_label)}</div>
@@ -1396,8 +1406,9 @@ async function route(keepScroll) {
   // GitHub Pages يضيف «/» في آخر المسارات (مجلدات): ‎/t/123/‎ = ‎/t/123‎
   const p = decodeURIComponent(location.pathname).replace(/\/+$/, "") || "/";
   const y = window.scrollY;
+  const seq = ++navSeq;
   try {
-    if (!state.me) await loadMe();
+    if (!state.me) await forScreen(loadMe());
     $view.dataset.screen = p.split("/")[1] || "today";
     let m;
     if (p === "/login") { history.replaceState(null, "", "/"); return route(); }
@@ -1405,8 +1416,7 @@ async function route(keepScroll) {
     if (p === "/" || p === "/all") await viewList("all", "المنافسات المفتوحة", "لا توجد منافسات مفتوحة محفوظة بعد — اضغط «رصد الآن».");
     else if (p === "/awards") {
       setTab("awards");
-      const book = await api("GET","/api/awards");
-      if ($view.dataset.screen === "awards") window.awardBook($view,book);
+      window.awardBook($view, await forScreen(api("GET","/api/awards")));
     }
     else if (p === "/markets") await viewMarkets();
     else if (p === "/today") await viewToday();
@@ -1421,6 +1431,7 @@ async function route(keepScroll) {
     tickCountdowns();
     window.scrollTo(0, keepScroll === true ? y : 0);
   } catch (e) {
+    if (seq !== navSeq) return;                 // انتقل المستخدم إلى شاشة أخرى
     if (e instanceof AuthError) return renderLogin();
     $view.innerHTML = `<div class="empty">تعذر التحميل: ${esc(e.message)}</div>`;
   }

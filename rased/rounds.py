@@ -57,6 +57,13 @@ def applying_refs(con: sqlite3.Connection) -> set[str]:
     return local | followed_env()
 
 
+ALERT_PENDING = "alert_pending"        # جديدة لم يُحسم تنبيهها بعد (لم تكتمل تفاصيلها، أو انقطعت جولتها)
+
+
+def queue_alerts(con: sqlite3.Connection, refs) -> None:
+    kv_set(con, ALERT_PENDING, list(dict.fromkeys([*(kv_get(con, ALERT_PENDING) or []), *refs])))
+
+
 def monitored_refs(con: sqlite3.Connection) -> list[str]:
     """المنافسات التي أتابعها (تناسبني/سأتقدم لها) + ما نُبّهت إليه ولم أرفضه، ولم يُغلق بعد."""
     now = timeutil.iso(timeutil.now())
@@ -119,7 +126,7 @@ async def _read_details(con, src: Source, items, at: str, budget_end, clock, on_
             _apply_relations(con, ref, await src.relations(id_str), at)
         except Exception as e:  # noqa: BLE001
             failed += 1
-            kv_set(con, f"detail_fail:{ref}", {"n": _fail_count(con, ref) + 1, "day": clock().date().isoformat()})
+            _note_fail(con, ref, clock().date().isoformat())
             log.warning("تعذرت تفاصيل %s: %s", ref, e)
         done += 1
     return failed, done
@@ -128,21 +135,25 @@ async def _read_details(con, src: Source, items, at: str, budget_end, clock, on_
 MAX_DETAIL_FAILS = 3      # منافسة تتعذر تفاصيلها 3 مرات تُترك بقية اليوم، ثم تُعاد مرة واحدة كل يوم
 
 
-def _fail_state(con, ref: str) -> tuple[int, str | None]:
-    v = kv_get(con, f"detail_fail:{ref}")
+def _fail_state(con, ref: str, kind: str = "detail") -> tuple[int, str | None]:
+    v = kv_get(con, f"{kind}_fail:{ref}")
     if isinstance(v, dict):
         return int(v.get("n") or 0), v.get("day")
     return int(v or 0), None           # الصيغة القديمة: عدد فقط
 
 
-def _fail_count(con, ref: str) -> int:
-    return _fail_state(con, ref)[0]
+def _fail_count(con, ref: str, kind: str = "detail") -> int:
+    return _fail_state(con, ref, kind)[0]
 
 
-def _gave_up(con, ref: str, today: str | None = None) -> bool:
+def _note_fail(con, ref: str, day: str, kind: str = "detail") -> None:
+    kv_set(con, f"{kind}_fail:{ref}", {"n": _fail_count(con, ref, kind) + 1, "day": day})
+
+
+def _gave_up(con, ref: str, today: str | None = None, kind: str = "detail") -> bool:
     """بلا منطقة ولا تصنيف لا تظهر المنافسة في «مكة» ولا «المرشحة»، فلا تُترك نهائيًا:
     بعد 3 محاولات متعذرة تُؤجَّل إلى اليوم التالي، وتُعاد بعدها محاولة واحدة يوميًا."""
-    n, day = _fail_state(con, ref)
+    n, day = _fail_state(con, ref, kind)
     if n < MAX_DETAIL_FAILS:
         return False
     today = today or timeutil.now().date().isoformat()
@@ -161,6 +172,7 @@ async def _read_basic(con, src: Source, refs, budget_end, clock, should_stop=Non
         try:
             info = await src.basic_info(r["id_str"])
         except Exception as e:  # noqa: BLE001
+            _note_fail(con, ref, clock().date().isoformat(), "basic")
             log.warning("تعذرت المعلومات الأساسية %s: %s", ref, e)
             continue
         if info is None:        # مصدر لا يدعمها
@@ -184,22 +196,33 @@ def backlog_count(con, at: str | None = None) -> int:
     at = at or timeutil.iso(timeutil.now())
     rows = con.execute(f"SELECT ref, details_ok, basic_ok FROM tenders WHERE (details_ok=0 OR COALESCE(basic_ok,0)=0) AND {_OPEN}",
                        (at,)).fetchall()
-    # ما تعذرت تفاصيله 3 مرات لا يُحسب متأخرًا (لن يُعاد)
-    return sum(1 for r in rows if not r["basic_ok"] or r["details_ok"] or not _gave_up(con, r["ref"]))
+    # ما تعذرت قراءته 3 مرات لا يُحسب متأخرًا بقية اليوم (التفاصيل والمعلومات الأساسية كلٌّ بعدّاده)
+    day = at[:10]
+    return sum(1 for r in rows if (not r["details_ok"] and not _gave_up(con, r["ref"], day))
+               or (not r["basic_ok"] and not _gave_up(con, r["ref"], day, "basic")))
+
+
+def _by_past_failures(con, items, ref_of, kind: str = "detail") -> list:
+    """ما تكرر تعذره يُعاد بعد غيره، حتى لا يستهلك وقت الاستكمال قبل منافسات قابلة للقراءة."""
+    return sorted(items, key=lambda x: _fail_count(con, ref_of(x), kind) >= MAX_DETAIL_FAILS)
 
 
 async def enrich_backlog(con, src: Source, budget_minutes: float, should_stop=None, clock=timeutil.now) -> dict:
     """يستكمل في الخلفية تفاصيل المنافسات المفتوحة المتأخرة، على دفعات قصيرة بين الجولات.
     يتوقف فورًا إذا طُلبت جولة (should_stop)، والأولوية لأنشطة المقاولات والصيانة."""
     at = timeutil.iso(clock())
+    day = clock().date().isoformat()
     end = clock() + timedelta(minutes=budget_minutes)
     rel = [(r["ref"], r["id_str"]) for r in con.execute(
         f"SELECT ref, id_str FROM tenders WHERE details_ok=0 AND {_OPEN} ORDER BY {_PRIO_SQL}",
-        (at,)) if not _gave_up(con, r["ref"], clock().date().isoformat())]
+        (at,)) if not _gave_up(con, r["ref"], day)]
+    rel = _by_past_failures(con, rel, lambda x: x[0])
     _, d1 = await _read_details(con, src, rel, at, end, clock, should_stop=should_stop)
     basic = [r["ref"] for r in con.execute(
         f"SELECT ref FROM tenders WHERE COALESCE(basic_ok,0)=0 AND {_OPEN} "
-        f"ORDER BY {_PRIO_SQL}", (at,))]
+        # ما قُرئت تفاصيله أولًا: صفحة غيره تتعذر غالبًا أيضًا، وكل محاولة متعذرة تستغرق نحو دقيقة
+        f"ORDER BY details_ok DESC, {_PRIO_SQL}", (at,)) if not _gave_up(con, r["ref"], day, "basic")]
+    basic = _by_past_failures(con, basic, lambda x: x, "basic")
     d2 = await _read_basic(con, src, basic, end, clock, should_stop=should_stop)
     left = backlog_count(con, at)
     kv_set(con, "backlog", {"left": left, "at": timeutil.iso(clock())})
@@ -320,6 +343,9 @@ async def run_round(con: sqlite3.Connection, src: Source, s: dict, *, slot_date:
                 if not old["details_ok"]:
                     need_details.append((ref, it["id_str"]))
 
+        # تُحفظ قبل قراءة التفاصيل: إن انقطعت الجولة فلن تعود هذه المنافسات «جديدة» في الجولة التالية
+        queue_alerts(con, res.new_refs)
+
         # ---------- 3) تفاصيل ما اكتُشف في هذه الجولة فقط (التصنيف والمكان، ثم مدة العقد والكراسة)
         # الجولة تبقى قصيرة: المتأخر من الجولات السابقة (مثل ما أضافه أول مسح شامل) يُستكمل في الخلفية
         # عبر enrich_backlog بين الجولات، لا داخل الجولة، حتى لا يبقى زر «رصد الآن» يدور طويلًا.
@@ -360,7 +386,8 @@ async def run_round(con: sqlite3.Connection, src: Source, s: dict, *, slot_date:
                                                       at, run_id))
                 _apply_relations(con, ref, rel, at)
             except Exception as e:  # noqa: BLE001
-                log.warning("تعذر تحديث المتابَعة %s: %s", ref, e)
+                # سجل التشغيل عام: لا يُكتب فيه رقم المنافسة التي تتابعها
+                log.warning("تعذر تحديث منافسة متابَعة: %s", type(e).__name__)
 
         finished = clock()
         con.execute(

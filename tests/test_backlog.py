@@ -114,3 +114,52 @@ def test_backlog_priority_makkah_then_nearest_deadline(con):
     src.order.clear()
     asyncio.run(enrich_backlog(con, src, 4, clock=clock))
     assert src.order == [mak["referenceNumber"], near["referenceNumber"], far["referenceNumber"]]
+
+
+class UnreadableSource(SweepSource):
+    """صفحات منافسات محددة لا تُفتح أبدًا (لا تفاصيل ولا معلومات أساسية)، وكل محاولة تستغرق دقيقة."""
+
+    def __init__(self, items, active, broken, clock):
+        super().__init__(items, active)
+        self.broken, self.clock = set(broken), clock
+        self.basic_order: list[str] = []
+
+    async def relations(self, id_str):
+        if id_str[2:-2] in self.broken:
+            raise RuntimeError("Failed to fetch")
+        return await super().relations(id_str)
+
+    async def basic_info(self, id_str):
+        from datetime import timedelta
+
+        from rased.etimad import BasicInfo
+        ref = id_str[2:-2]
+        self.basic_order.append(ref)
+        if ref in self.broken:
+            self.clock.set(self.clock() + timedelta(minutes=1))
+            raise RuntimeError("Failed to fetch")
+        return BasicInfo(contract_duration="90 يوم", booklet_price=100.0)
+
+
+def test_unreadable_pages_do_not_block_readable_ones(con):
+    clock = Clock(T(2026, 12, 9, 10))
+    s = settings_mod.get_all(con)
+    # غير المقروءة أقرب إغلاقًا، فكانت تسبق غيرها وتستهلك وقت الاستكمال كله
+    broken = [item(f"2000000{i:05d}", published=T(2026, 9, 1), deadline=T(2026, 12, 20, 10)) for i in range(12)]
+    fine = [item(f"2509000{i:05d}", published=T(2026, 9, 1), deadline=T(2027, 1, 20, 10)) for i in range(5)]
+    bad = {x["referenceNumber"] for x in broken}
+    src = UnreadableSource([item("261100000001", published=T(2026, 12, 9, 8))], broken + fine, bad, clock)
+    asyncio.run(run_round(con, src, s, kind="manual", clock=clock))
+    src.basic_order.clear()
+    asyncio.run(enrich_backlog(con, src, 8, clock=clock))
+    ok = con.execute("SELECT COUNT(*) n FROM tenders WHERE basic_ok=1").fetchone()["n"]
+    assert ok == 6                                       # كل القابل للقراءة اكتمل في أول دفعة
+    for _ in range(8):
+        asyncio.run(enrich_backlog(con, src, 8, clock=clock))
+    assert max(src.basic_order.count(r) for r in bad) == 3   # 3 محاولات ثم تُؤجَّل بقية اليوم
+    assert backlog_count(con, clock().isoformat()) == 0
+    src.basic_order.clear()
+    clock.set(T(2026, 12, 10, 10))                       # اليوم التالي: محاولة واحدة لكل منها
+    for _ in range(4):
+        asyncio.run(enrich_backlog(con, src, 8, clock=clock))
+    assert all(src.basic_order.count(r) == 1 for r in bad)

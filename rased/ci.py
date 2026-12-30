@@ -20,6 +20,7 @@ from pathlib import Path
 from . import timeutil
 from .config import Infra
 from .db import connect, kv_get, kv_set
+from .scoring import reveals_decisions
 
 log = logging.getLogger("rased.ci")
 STATIC = Path(__file__).parent / "static"
@@ -33,14 +34,62 @@ def _blank(v):
     return [] if isinstance(v, list) else 0 if isinstance(v, int) and not isinstance(v, bool) else None
 
 
+def _public_field(k, v):
+    if k in PRIVATE_KEYS:
+        return _blank(v)
+    if k == "fit_reasons" and isinstance(v, list):
+        return [x for x in v if not reveals_decisions(str(x))]
+    return _public(v)
+
+
 def _public(obj):
-    """يفرّغ من ردود الـAPI كل ما يكشف قراراتك أو ما تتابعه (القرار، وسجل تغييرات المتابَعة)،
+    """يفرّغ من ردود الـAPI كل ما يكشف قراراتك أو ما تتابعه (القرار، وسجل تغييرات المتابَعة، وأسباب
+    الدرجة المتعلَّمة من قراراتك)،
     مع إبقاء الحقول نفسها فارغة حتى تعمل الواجهة كما هي."""
     if isinstance(obj, dict):
-        return {k: (_blank(v) if k in PRIVATE_KEYS else _public(v)) for k, v in obj.items()}
+        return {k: _public_field(k, v) for k, v in obj.items()}
     if isinstance(obj, list):
         return [_public(v) for v in obj]
     return obj
+
+
+DECISION_VARS = ("RASED_FEEDBACK", "RASED_FOLLOWED")
+
+
+def load_decisions(client=None) -> bool:
+    """يقرأ قراراتك من متغيرات المستودع عبر واجهة GitHub مباشرة. لا تُمرَّر عبر ‎env:‎ في مسار العمل لأن GitHub
+    يطبع قيمها في سجل عام، ورمز التشغيل المؤقت لا يقرأ المتغيرات، فيلزم السرّ RASED_VARS_TOKEN (قراءة فقط).
+    عند غياب السرّ أو تعذر القراءة تبقى آخر قرارات محفوظة في القاعدة المشفّرة سارية."""
+    repo, token = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("RASED_VARS_TOKEN", "").strip()
+    if not repo or os.environ.get("GITHUB_ACTIONS") != "true":
+        return False
+    if not token:
+        print("::warning::السرّ RASED_VARS_TOKEN غير موجود: لن تصل قراراتك الجديدة إلى الراصد، ويستمر بآخر ما حُفظ")
+        return False
+    import httpx
+    http = client or httpx.Client(timeout=20)
+    got = {}
+    try:
+        for name in DECISION_VARS:
+            r = http.get(f"https://api.github.com/repos/{repo}/actions/variables/{name}",
+                         headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                                  "X-GitHub-Api-Version": "2022-11-28"})
+            if r.status_code == 404:
+                continue
+            r.raise_for_status()
+            got[name] = str(r.json()["value"])
+    except Exception as exc:  # noqa: BLE001
+        code = getattr(getattr(exc, "response", None), "status_code", "")
+        print(f"::warning::تعذرت قراءة قراراتك من GitHub ({type(exc).__name__} {code}): يستمر الراصد بآخر ما حُفظ")
+        return False
+    finally:
+        if client is None:
+            http.close()
+    if "RASED_FEEDBACK" not in got:
+        # ‏404 قد يعني مفتاحًا بلا صلاحية، لا غياب المتغير
+        print("::warning::لم يُعثر على قراراتك في GitHub: تحقق من صلاحية RASED_VARS_TOKEN (‏Variables: Read)")
+    os.environ.update(got)
+    return "RASED_FEEDBACK" in got
 
 
 def import_feedback(con) -> int | None:
@@ -81,6 +130,7 @@ async def run_ci(infra: Infra, manual: bool, backlog_minutes: float, markets_onl
 
     con = connect(infra.db_path)
     os.environ["RASED_MOBILE_ONLY"] = "1"
+    load_decisions()
     import_feedback(con)
     s = settings_mod.get_all(con)
     from .markets import scan
@@ -106,6 +156,8 @@ async def run_ci(infra: Infra, manual: bool, backlog_minutes: float, markets_onl
             except asyncio.TimeoutError:
                 log.warning("تجاوز الاستكمال وقته — يكمل في التشغيل القادم")
         log.info("الاستكمال: %s", did.get("backlog"))
+        from .pipeline import new_fit_alerts
+        new_fit_alerts(con, s, Notifier(con, infra), infra.public_url)      # ما اكتملت تفاصيله الآن
     if did["rounds"] and not manual:
         from .awards import scheduled
         try:
