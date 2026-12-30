@@ -53,45 +53,6 @@ def _public(obj):
     return obj
 
 
-DECISION_VARS = ("RASED_FEEDBACK", "RASED_FOLLOWED")
-
-
-def load_decisions(client=None) -> bool:
-    """يقرأ قراراتك من متغيرات المستودع عبر واجهة GitHub مباشرة. لا تُمرَّر عبر ‎env:‎ في مسار العمل لأن GitHub
-    يطبع قيمها في سجل عام، ورمز التشغيل المؤقت لا يقرأ المتغيرات، فيلزم السرّ RASED_VARS_TOKEN (قراءة فقط).
-    عند غياب السرّ أو تعذر القراءة تبقى آخر قرارات محفوظة في القاعدة المشفّرة سارية."""
-    repo, token = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("RASED_VARS_TOKEN", "").strip()
-    if not repo or os.environ.get("GITHUB_ACTIONS") != "true":
-        return False
-    if not token:
-        print("::warning::السرّ RASED_VARS_TOKEN غير موجود: لن تصل قراراتك الجديدة إلى الراصد، ويستمر بآخر ما حُفظ")
-        return False
-    import httpx
-    http = client or httpx.Client(timeout=20)
-    got = {}
-    try:
-        for name in DECISION_VARS:
-            r = http.get(f"https://api.github.com/repos/{repo}/actions/variables/{name}",
-                         headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
-                                  "X-GitHub-Api-Version": "2022-11-28"})
-            if r.status_code == 404:
-                continue
-            r.raise_for_status()
-            got[name] = str(r.json()["value"])
-    except Exception as exc:  # noqa: BLE001
-        code = getattr(getattr(exc, "response", None), "status_code", "")
-        print(f"::warning::تعذرت قراءة قراراتك من GitHub ({type(exc).__name__} {code}): يستمر الراصد بآخر ما حُفظ")
-        return False
-    finally:
-        if client is None:
-            http.close()
-    if "RASED_FEEDBACK" not in got:
-        # ‏404 قد يعني مفتاحًا بلا صلاحية، لا غياب المتغير
-        print("::warning::لم يُعثر على قراراتك في GitHub: تحقق من صلاحية RASED_VARS_TOKEN (‏Variables: Read)")
-    os.environ.update(got)
-    return "RASED_FEEDBACK" in got
-
-
 def import_feedback(con) -> int | None:
     """RASED_FEEDBACK (متغير المستودع، يكتبه الجوال وجهازك) ← جدول التقييمات. هو المصدر الوحيد للتقييمات
     على GitHub، فيُستبدل الجدول بمحتواه. منه يتعلم الترتيب، ومنه «سأتقدم لها» للتنبيهات والتذكير."""
@@ -130,7 +91,6 @@ async def run_ci(infra: Infra, manual: bool, backlog_minutes: float, markets_onl
 
     con = connect(infra.db_path)
     os.environ["RASED_MOBILE_ONLY"] = "1"
-    load_decisions()
     import_feedback(con)
     s = settings_mod.get_all(con)
     from .markets import scan

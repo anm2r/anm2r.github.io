@@ -90,9 +90,9 @@ jobs:
           RASED_SECRETS_DIR: ${{ runner.temp }}/secrets
           RASED_PUBLIC_URL: https://${{ github.repository_owner }}.github.io
           RASED_SETTINGS_JSON: ${{ secrets.RASED_SETTINGS_JSON }}
-          # لا تُمرَّر قراراتك هنا: GitHub يطبع قيم المتغيرات في السجل العام. يقرؤها الراصد بنفسه بهذا المفتاح
-          # (Fine-grained token لهذا المستودع فقط، بصلاحية Variables: Read-only)
-          RASED_VARS_TOKEN: ${{ secrets.RASED_VARS_TOKEN }}
+          # تنبيه: GitHub يطبع قيم المتغيرات في سجل التشغيل العام، فقراراتك تظهر فيه (نقلها أو تشفيرها مؤجل)
+          RASED_FEEDBACK: ${{ vars.RASED_FEEDBACK }}        # تقييماتك من الجوال وجهازك
+          RASED_FOLLOWED: ${{ vars.RASED_FOLLOWED }}        # القائمة القديمة («سأتقدم لها» فقط)
           RASED_LOG: INFO
         run: |
           # «رصد الآن» من الجوال: جولة سريعة بلا استكمال المتأخر.
