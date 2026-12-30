@@ -36,6 +36,7 @@ async def main(hours: float, steps: int | None, delay: float) -> None:
             before = con.total_changes
             try:
                 async with awards.EtimadSource(force_browser=True, delay=delay) as src:
+                    src.retry_400 = False
                     await asyncio.wait_for(history_scan.batch(con, src, n), min(3600, until - time.monotonic()))
                 refused = 0
                 if con.total_changes == before:

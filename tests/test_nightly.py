@@ -117,3 +117,22 @@ def test_rate_limit_or_repeated_failures_stop_the_round(con,monkeypatch):
         with pytest.raises(RuntimeError):
             asyncio.run(history_scan.batch(con,src,limit=10))
         assert len(seen)==calls
+
+
+def test_archive_retries_http_400_only_once(monkeypatch):
+    import pytest
+    from rased import etimad
+    async def no_wait(_):
+        pass
+    monkeypatch.setattr(etimad.asyncio,"sleep",no_wait)
+    for retry,expected in ((True,4),(False,2)):
+        src=etimad.EtimadSource(force_browser=True)
+        src.retry_400=retry
+        calls=[]
+        async def fail(path):
+            calls.append(path)
+            raise etimad.EtimadError("HTTP 400")
+        src._browser_get=fail
+        with pytest.raises(etimad.EtimadError):
+            asyncio.run(src._get("/x"))
+        assert len(calls)==expected

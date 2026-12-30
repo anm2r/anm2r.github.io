@@ -283,6 +283,7 @@ class EtimadSource(Source):
         self.timeout = timeout
         self.delay = delay
         self.min_delay = delay
+        self.retry_400 = True        # جمع الأرشيف يوقفها: خطأ 400 هناك ثابت، وإعادته 4 مرات تضيع دقيقة
         self._ok_streak = 0
         self._pace = asyncio.Semaphore(concurrency)
         self._http_broken = False
@@ -390,6 +391,8 @@ class EtimadSource(Source):
                     self._ok_streak = 0
                     self.delay = min(8.0, self.delay * 2)
                 log.warning("طلب اعتماد تعذر (محاولة %s): %s", attempt + 1, str(e)[:120] or type(e).__name__)
+                if not self.retry_400 and attempt and "HTTP 400" in str(e):
+                    break                                            # أُعيد مرة واحدة للتأكد
         raise EtimadError(f"تعذر جلب {path.split('?')[0]}: {last}")
 
     async def list_page(self, page: int, size: int):

@@ -62,6 +62,7 @@ async def retry(con,src):
 
 async def collect(con,limit):
     async with awards.EtimadSource(force_browser=True,delay=7) as src:
+        src.retry_400=False
         await retry(con,src)
         await history_scan.batch(con,src,limit=limit)
 
