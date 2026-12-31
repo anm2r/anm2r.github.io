@@ -1416,7 +1416,8 @@ async function route(keepScroll) {
     if (p === "/" || p === "/all") await viewList("all", "المنافسات المفتوحة", "لا توجد منافسات مفتوحة محفوظة بعد — اضغط «رصد الآن».");
     else if (p === "/awards") {
       setTab("awards");
-      window.awardBook($view, await forScreen(api("GET","/api/awards")));
+      window.awardBook($view, await forScreen(api("GET","/api/awards")),
+        (year) => forScreen(api("GET","/api/awards-" + year)));
     }
     else if (p === "/markets") await viewMarkets();
     else if (p === "/today") await viewToday();

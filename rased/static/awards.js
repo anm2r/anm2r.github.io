@@ -1,4 +1,4 @@
-window.awardBook=function(root,book){
+window.awardBook=function(root,book,load){
 "use strict";
 const e=v=>String(v??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const norm=x=>String(x||"").toLowerCase().replace(/[ً-ْـ]/g,"").replace(/[أإآ]/g,"ا").replace(/[٠-٩]/g,c=>"٠١٢٣٤٥٦٧٨٩".indexOf(c));
@@ -12,7 +12,11 @@ const value=rs=>rs.some(r=>r.amount!=null)?money(totals(rs))+(rs.some(r=>r.amoun
 const num=(a,b)=>(a.offer??Infinity)-(b.offer??Infinity);
 const agency=t=>t.agency||t.agency_code||"—";
 const options=xs=>uniq(xs.filter(Boolean)).sort((a,b)=>a.localeCompare(b,"ar")).map(x=>`<option value="${e(x)}">${e(x)}</option>`).join("");
-const items=book.items;
+let items=book.items;
+// السنوات الأقدم في ملفات مستقلة تُحمَّل عند اختيارها، وتبقى في الذاكرة ما دامت الصفحة مفتوحة
+const older=load?(book.years||[]):[], loaded=new Map([["",book.items]]);
+const yname=y=>y==="0000"?"بلا تاريخ":y;
+const total=older.reduce((n,[,c])=>n+c,book.items.length);
 let mode="notices",profile=null,visible=[],page=1;
 const link=(kind,key,label)=>`<button class="awlink" data-kind="${kind}" data-key="${e(key)}">${e(label)}</button>`;
 const supplier=r=>link("firm",r.entity,r.supplier);
@@ -26,10 +30,12 @@ root.innerHTML=`<section class="aw">
   <div class="awtip">الأرقام ضمن النتائج المعروضة فقط. <b>*</b> مبلغ جزئي أو تكرار محتمل احتُسب مرة واحدة. الترسية لا تؤكد توقيع العقد.</div>
   <div class="awtoolbar"><div class="awtabs"><button data-tabid="notices">الترسيات</button><button data-tabid="firms">المنافسون</button><button data-tabid="agencies">الجهات</button></div>
   <button class="awexport">تصدير CSV ↓</button></div>
-  <div class="awfilter"><input type="search" aria-label="بحث" placeholder="ابحث باسم المنشأة أو المنافسة أو الرقم المرجعي">
+  <div class="awfilter${older.length?" years":""}"><input type="search" aria-label="بحث" placeholder="ابحث باسم المنشأة أو المنافسة أو الرقم المرجعي">
   <select aria-label="الجهة"><option value="">جميع الجهات</option>${options(items.map(t=>t.agency))}</select>
   <select aria-label="النشاط"><option value="">جميع الأنشطة</option>${options(items.map(t=>t.activity))}</select>
+  ${older.length?`<select aria-label="السنة"><option value="">${e(yname(book.year))} والأحدث (${book.items.length})</option>${older.map(([y,n])=>`<option value="${e(y)}">${e(yname(y))} (${n})</option>`).join("")}<option value="all">كل السنوات (${total})</option></select>`:""}
   <button data-reset>مسح</button></div>
+  <p class="awload" role="status"></p>
   <div class="awprofile"></div><div class="awrows"></div>
   <details class="awguide"><summary>كيف تُقرأ الأرقام؟</summary>
   <p>المصدر هو جداول المتقدمين والترسية المنشورة للزوار في اعتماد. كل رقم مرجعي يُحسب مرة واحدة مهما تعددت المجموعات والفائزون. مجموع القيم المعلنة يستبعد القيم غير المنشورة، وتشير النجمة إلى نقص قيمة أو وجود مبلغ متكرر. عند تطابق المنشأة والعرض والترسية ضمن المرجع نفسه نحسب المبلغ مرة واحدة كإجراء تحفظي، مع إبقاء الصفوف الأصلية للمراجعة. الترسية لا تثبت توقيع العقد أو مبلغ الصرف النهائي.</p>
@@ -37,7 +43,7 @@ root.innerHTML=`<section class="aw">
   <p>المبالغ بالريال السعودي. تاريخ الرصد يخص جمع النتيجة وليس تاريخ قرار الترسية. يقتصر السجل على ما أمكن قراءته ولا يشمل كل عقود الجهة. ملفات التصدير تتبع الفلاتر وتفصل صفوف المتقدمين عن صفوف الترسية.</p>
   </details></section>`;
 const $=s=>root.querySelector(".aw "+s);
-const q=$("input"), [ag,act]=root.querySelectorAll(".awfilter select");
+const q=$("input"), [ag,act,yr]=root.querySelectorAll(".awfilter select");
 const metric=(l,v)=>`<div><span>${l}</span><b dir="ltr">${v}</b></div>`;
 const table=(h,rows)=>`<div class="awscroll"><table><thead><tr>${h.map(x=>`<th>${x}</th>`).join("")}</tr></thead><tbody>${rows.map(r=>`<tr>${r.map(c=>`<td>${c}</td>`).join("")}</tr>`).join("")}</tbody></table></div>`;
 function notice(t){
@@ -139,6 +145,30 @@ function download(){
 }
 const update=()=>{page=1;draw()};
 q.oninput=ag.onchange=act.onchange=update;
+let pick=0;
+async function choose(){
+ const mine=++pick,want=yr.value,need=(want==="all"?["",...older.map(x=>x[0])]:[want]).filter(y=>!loaded.has(y));
+ const note=$(".awload");
+ note.textContent=need.length?"جارٍ تحميل الترسيات…":"";
+ try{
+   await Promise.all(need.map(async y=>loaded.set(y,(await load(y)).items)));
+ }catch(_){
+   if(mine!==pick||!note.isConnected)return;
+   yr.value=shown;note.textContent="تعذر تحميل ترسيات هذه السنة. اختر السنة مرة أخرى.";
+   return;
+ }
+ if(mine!==pick||!note.isConnected)return;
+ note.textContent="";shown=want;
+ items=want==="all"?["",...older.map(x=>x[0])].flatMap(y=>loaded.get(y)):loaded.get(want);
+ for(const [box,key,label] of [[ag,"agency","جميع الجهات"],[act,"activity","جميع الأنشطة"]]){
+   const old=box.value;
+   box.innerHTML=`<option value="">${label}</option>${options(items.map(t=>t[key]))}`;
+   box.value=old;if(box.selectedIndex<0)box.value="";
+ }
+ update();
+}
+let shown="";
+if(yr)yr.onchange=choose;
 root.querySelector(".aw").onclick=ev=>{
  const b=ev.target.closest("button");if(!b)return;
  if(b.classList.contains("awexport"))return download();

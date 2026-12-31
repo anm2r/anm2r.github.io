@@ -136,3 +136,50 @@ def test_archive_retries_http_400_only_once(monkeypatch):
         with pytest.raises(etimad.EtimadError):
             asyncio.run(src._get("/x"))
         assert len(calls)==expected
+
+
+def _award(ref,deadline,first="2026-12-31T01:00:00+03:00"):
+    return dict(ref=ref,deadline=deadline,first=first,checked=first,state="awarded",lines=[])
+
+
+def test_split_by_year_keeps_every_record_once():
+    items=[_award(f"a{i}","2026-05-01T10:00:00") for i in range(60)]+[_award("n1","2027-01-02T10:00:00")]
+    items+=[_award("b1","2025-05-01T10:00:00"),_award("b2","2025-06-01T10:00:00"),_award("c","2022-05-01T10:00:00"),_award("d",None)]
+    base,older=nightly.split(items)
+    assert base["year"]=="2026" and base["count"]==61 and base["items"][0]["ref"]=="n1"   # بداية سنة جديدة لا تفرغ الصفحة
+    assert base["years"]==[["2025",2],["2022",1],["0000",1]]
+    assert [x["ref"] for x in older["2025"]]==["b2","b1"]
+    assert sorted(x["ref"] for x in base["items"]+sum(older.values(),[]))==sorted(x["ref"] for x in items)
+    assert nightly.split([])[0]["items"]==[]
+
+
+def test_collected_awards_are_published_without_a_key(tmp_path,monkeypatch):
+    """ما جُمع من الجهاز يصل إلى الصفحة مقسّمًا حسب السنة، ولا يستبدل ما في الأرشيف."""
+    import runpy
+    from pathlib import Path
+    from rased import awards
+    root=Path(nightly.__file__).resolve().parents[1]
+    pack=runpy.run_path(str(root/"scripts"/"publish_history.py"))["pack"]
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("RASED_DB_KEY",raising=False)
+    line=dict(lot="",role="winner",supplier="أ",entity="أ",offer=100,technical="",amount=100,award_kind="")
+    src=db.connect(tmp_path/"history.db")
+    for ref,day in (("1","2026-03-01"),("2","2024-03-01")):
+        awards.enqueue(src,dict(ref=ref,id_str="ID"+ref,name="صيانة",deadline=day+"T10:00:00"),"2026-12-31T01:00:00+03:00")
+        awards.save(src,ref,[line],T(2026,12,31,1))
+    data,count=pack(tmp_path/"history.db")          # والقاعدة ما زالت مفتوحة للكتابة كما في الجمع الجاري
+    assert count==2
+    (tmp_path/"awards.json.gz").write_bytes(data)
+    con=db.connect(tmp_path/"other.db")
+    awards.enqueue(con,dict(ref="1",id_str="ID1",name="صيانة",deadline="2026-03-01T10:00:00"),"2026-12-31T02:00:00+03:00")
+    awards.save(con,"1",[dict(line,amount=999)],T(2026,12,31,2))
+    nightly.include(con)
+    rows={x["ref"]:x for x in awards.export(con)["items"]}
+    assert rows["1"]["lines"][0]["amount"]==999 and rows["2"]["lines"][0]["amount"]==100
+    site=tmp_path/"site/api"; site.mkdir(parents=True)
+    (site/"awards.json").write_text('{"items":[]}',encoding="utf8")
+    monkeypatch.setattr("sys.argv",["nightly","merge"])
+    runpy.run_module("rased.nightly",run_name="__main__")
+    base=json.loads((site/"awards.json").read_text("utf8"))
+    assert [x["ref"] for x in base["items"]]==["1","2"]
+    con.close(); src.close()

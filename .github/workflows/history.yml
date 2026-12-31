@@ -37,8 +37,13 @@ jobs:
           if [ -n "$ref" ]; then
             git fetch --depth 1 origin refs/heads/rased-history
             git show FETCH_HEAD:history.bin > history.bin
-            python -m rased.nightly restore
           fi
+          # ما جُمع من الجهاز: يُضاف حتى لا تعيد الجولة الليلية قراءته
+          if [ -n "$(git ls-remote origin refs/heads/rased-awards)" ]; then
+            git fetch --depth 1 origin refs/heads/rased-awards
+            git show FETCH_HEAD:awards.json.gz > awards.json.gz
+          fi
+          python -m rased.nightly restore
       - name: Collect public notices
         id: scan
         run: python -m rased.nightly run

@@ -12,6 +12,7 @@ from . import awards, db, history_scan, timeutil, vault
 
 FILE=Path("history.bin")
 DATABASE=Path("night.db")
+COLLECTED=Path("awards.json.gz")     # ما جُمع من الجهاز (scripts/publish_history.py): إعلانات عامة فقط، بلا مفتاح
 PURPOSE=b"night-history-v1"
 
 def budget(now):
@@ -47,6 +48,32 @@ def merge(feed,records):
             row["contract_duration"]=row.get("contract_duration") or prev.get("contract_duration")
         by_ref[row["ref"]]=row
     return {"items":sorted(by_ref.values(),key=lambda r:r["first"],reverse=True)}
+
+def include(con):
+    """يضيف ما جُمع من الجهاز إن وُجد، دون استبدال ما في الأرشيف."""
+    if COLLECTED.exists():
+        vault.restore(con,json.loads(gzip.decompress(COLLECTED.read_bytes())))
+
+def split(items,enough=50):
+    """الملف الأساسي: أحدث سنة فيها عدد كافٍ وما بعدها. كل سنة أقدم في ملف مستقل يُحمَّل عند طلبه."""
+    groups={}
+    for row in sorted(items,key=lambda r:(str(r.get("deadline") or ""),r["ref"]),reverse=True):
+        year=str(row.get("deadline") or "")[:4]
+        groups.setdefault(year if year.isdigit() and len(year)==4 else "0000",[]).append(row)
+    years=sorted(groups,reverse=True)
+    base,main=[],None
+    for year in years:
+        main=year
+        base+=groups[year]
+        if len(base)>=enough:
+            break
+    older={y:groups[y] for y in years if main and y<main}
+    return dict(items=base,year=main,count=len(base),years=[[y,len(rows)] for y,rows in older.items()]),older
+
+def write(path,data):
+    temp=path.with_suffix(".tmp")
+    temp.write_text(json.dumps(data,ensure_ascii=False,separators=(",",":")),encoding="utf8")
+    temp.replace(path)
 
 async def retry(con,src):
     rows=con.execute("select ref,meta from award_watch where state='waiting' and tries<4 order by tries,ref limit 3").fetchall()
@@ -93,17 +120,21 @@ if __name__=="__main__":
     if mode=="run":
         run()
     elif mode=="restore":
-        load().close()
+        con=load() if FILE.exists() else db.connect(DATABASE)
+        include(con)
+        con.close()
     elif mode=="store":
         store()
     elif mode=="merge":
-        con=load()
+        con=load() if FILE.exists() else db.connect(DATABASE)
+        include(con)
         path=Path("site/api/awards.json")
         result=merge(json.loads(path.read_text("utf8")),awards.export(con)["items"])
         con.close()
-        temp=path.with_suffix(".tmp")
-        temp.write_text(json.dumps(result,ensure_ascii=False,separators=(",",":")),encoding="utf8")
-        temp.replace(path)
-        print("Published records",len(result["items"]))
+        base,older=split(result["items"])
+        for year,rows in older.items():
+            write(path.with_name(f"awards-{year}.json"),{"items":rows})
+        write(path,base)                    # أخيرًا: لا يشير الملف الأساسي إلى سنة لم تُكتب
+        print("Published records",len(result["items"]),"by year",[[base["year"],base["count"]]]+base["years"])
     else:
         raise ValueError("Unknown action")

@@ -134,8 +134,12 @@ jobs:
         run: |
           if git fetch -q --depth 1 origin refs/heads/rased-history; then
             git show FETCH_HEAD:history.bin > history.bin
-            python -m rased.nightly merge
           fi
+          # ما جُمع من الجهاز من الترسيات السابقة (إعلانات عامة)
+          if git fetch -q --depth 1 origin refs/heads/rased-awards; then
+            git show FETCH_HEAD:awards.json.gz > awards.json.gz
+          fi
+          python -m rased.nightly merge
 
       - uses: actions/upload-pages-artifact@v3
         with:
