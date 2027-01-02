@@ -6,7 +6,7 @@ name: rased
 on:
   push:
     branches: [main]
-    paths: ['rased/markets.py', 'rased/static/**']
+    paths: ['rased/markets.py', 'rased/static/**', 'rased/cloud.py']
   schedule:
     # GitHub لا يضمن وقت التشغيل المجدول: قد يتأخر عند الضغط أو يُسقَط كليًا (حدث فعلًا مع موعد 10:03).
     # لذلك يُوقَظ الراصد مرتين كل ساعة (‎:17 و‎:47) من 9:17 حتى 18:47 بتوقيت مكة، وهو يقرر بنفسه:
@@ -153,3 +153,14 @@ jobs:
       - id: deploy
         if: steps.deploy1.outcome == 'failure'
         uses: actions/deploy-pages@v4
+
+      # النسخة على Cloudflare (cloud/): بهوية موقّعة مؤقتة لهذا التشغيل، بلا مفتاح. تعذرها لا يمس الصفحة الحالية.
+      # الرابط في الأسرار لأنه يحمل اسم الحساب والسجل عام.
+      - name: رفع ما تغيّر إلى Cloudflare
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          RASED_CLOUD_URL: ${{ secrets.RASED_CLOUD_URL }}
+        run: |
+          [ -n "$RASED_CLOUD_URL" ] || { echo "لا رابط — تُخطي"; exit 0; }
+          python -m rased.cloud site "$RASED_CLOUD_URL"

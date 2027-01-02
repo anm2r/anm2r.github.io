@@ -1,0 +1,15 @@
+{
+  // راصد اعتماد على Cloudflare: الصفحة وبياناتها. الجولات ترفع إليه بعد كل تشغيل (rased/cloud.py).
+  "name": "rased",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-17",
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": { "enabled": true },
+  "kv_namespaces": [{ "binding": "FILES", "id": "4e7c02bdf0c040cc8ad1ccbd73e84040" }],
+  "d1_databases": [{ "binding": "DB", "database_name": "rased", "database_id": "8408b436-7282-4490-acac-a8a4a571d756" }],
+  "vars": {
+    "REPOSITORY": "anm2r/anm2r.github.io",
+    "WORKFLOW": "anm2r/anm2r.github.io/.github/workflows/rased.yml@refs/heads/main"
+  }
+}

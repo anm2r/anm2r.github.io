@@ -19,3 +19,4 @@ backups/
 report-preview.html
 site/
 state/
+.wrangler/
